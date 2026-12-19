@@ -1,0 +1,302 @@
+= FreeIPA Student Subdomain Provisioning and Verification
+:toc:
+:toclevels: 3
+:icons: font
+:source-highlighter: rouge
+
+== Purpose
+
+This workshop infrastructure guide describes how to create per-student DNS subdomains and scoped FreeIPA policy in an existing IdM deployment. The accompanying `provision-student.sh` creates the student group, role, filtered host/service permissions, SSH HBAC rule, host-scoped sudo rule, and certificate-authority access control list (CA ACL).
+
+The intended result is that a student administrator can manage only IPA host and service entries whose fully qualified domain names are in that student's subdomain. The student receives root through sudo only on hosts in that student's IPA host group. Certificate issuance is limited by a CA ACL to hosts in that group.
+
+== Important realm and isolation model
+
+FreeIPA has one Kerberos realm per deployment. In this design:
+
+* Shared Kerberos realm: `IPA.EXAMPLE.COM`.
+* Shared IPA DNS domain: `ipa.example.com`.
+* Student 1001 DNS suffix: `student-1001.ipa.example.com`.
+* Example host: `logsender.student-1001.ipa.example.com`.
+* Example service principal: `syslog/logsender.student-1001.ipa.example.com@IPA.EXAMPLE.COM`.
+
+The student DNS suffix is not a separate Kerberos realm. This shared-server model scopes ordinary administration through filtered IPA permissions and policy, but it is not a hard tenant boundary against a FreeIPA administrator or a compromised IPA server. If students require independent realms or protection from one another's IPA administrators, deploy separate IPA instances per student or cohort.
+
+== Design map
+
+[cols="1,2"]
+|===
+|Object |Student-specific value and purpose
+
+|DNS zone
+|`student-<ID>.ipa.example.com`; host name resolution and the `_kerberos` TXT realm mapping.
+
+|IPA user group
+|`student-<ID>-users`; contains the existing student account.
+
+|IPA host group
+|`student-<ID>-hosts`; contains only that student's enrolled lab hosts.
+
+|RBAC role
+|`student-<ID>-workshop-admin`; grants filtered host and service-entry permissions only.
+
+|HBAC rule
+|Allows the student group to use `sshd` on the student's host group.
+
+|Sudo rule
+|Allows full root on the student's host group for lab administration.
+
+|CA ACL
+|Allows the `caIPAserviceCert` profile for hosts in the student's host group, issued by the `ipa` CA.
+|===
+
+== Prerequisites
+
+Before running the script, confirm:
+
+. The pre-existing IPA deployment is healthy and has integrated DNS if you plan to host student DNS zones in IPA.
+. The enrolled admin workstation can resolve and reach `idm01.ipa.example.com`; the `ipa` CLI and Kerberos client are installed.
+. The student user exists in IPA, for example `jsmith.adm`.
+. You have a Kerberos ticket for an authorized IdM administrator. Do not put the admin password in the script or in shell history.
+. You have chosen a unique student ID. The script's generated names use `student-<ID>` (for example, `student-1001`).
+. You reviewed existing CA ACLs. An existing broader ACL can also authorize issuance; adding a scoped ACL alone does not revoke other matching grants.
+. The firewalld rules, DNS, time synchronization, and network routes needed for IPA enrollment and lab traffic are already in place.
+
+== Provision a student's policy
+
+=== 1. Set and check the deployment values
+
+The script defaults to the deployment in this example, and each IPA endpoint/domain/realm variable can be overridden in the environment:
+
+[source,bash]
+----
+export IPA_SERVER="idm01.ipa.example.com"
+export IPA_DOMAIN="ipa.example.com"
+export IPA_REALM="IPA.EXAMPLE.COM"
+export STUDENT_ID="1001"
+export STUDENT_USER="jsmith.adm"
+----
+
+`IPA_REALM` conventionally uses uppercase. Set it to the exact realm configured in the deployment. `IPA_SERVER` selects the IPA API server used by the script. `IPA_DOMAIN` controls the student DNS suffix and LDAP subtree filters.
+
+=== 2. Authenticate as an IPA administrator
+
+[source,bash]
+----
+kinit admin
+klist
+----
+
+Use an account authorized to create IPA users/groups, host groups, permissions, roles, HBAC/sudo rules, and CA ACLs. The script is bootstrap automation; students should not receive this administrator identity.
+
+=== 3. Run the provisioning script
+
+From the repository root:
+
+[source,bash]
+----
+chmod 0750 workshop-infrastructure/ipa-student-subdomains/provision-student.sh
+workshop-infrastructure/ipa-student-subdomains/provision-student.sh
+----
+
+The script creates these objects for student 1001:
+
+* `student-1001-users` and `student-1001-hosts`.
+* A custom role and privilege with separate filtered add/write permissions for host and service entries matching `student-1001.ipa.example.com`. Hostname and principal identity attributes are excluded from write permissions so an existing entry cannot be renamed across student boundaries.
+* `student-1001-ssh-to-lab-hosts` and `student-1001-admin-on-lab-hosts`.
+* `student-1001-lab-service-certificates`, allowing the standard service profile for hosts in the student's host group.
+
+The script intentionally stops if one of its named objects already exists. Review its existing settings before adapting/rerunning it; do not delete an object just to make a rerun pass.
+
+=== 4. Configure DNS for the student's subdomain
+
+Subdomains require DNS records and resolver reachability; IPA RBAC objects do not create or delegate zones. Use the site's DNS process. If IPA Integrated DNS hosts the child zone, an IPA administrator can create a separate zone and map it to the shared realm. Example commands (review the parent-zone/delegation design first):
+
+[source,bash]
+----
+STUDENT_DOMAIN="student-${STUDENT_ID}.${IPA_DOMAIN}"
+ipa --server="$IPA_SERVER" dnszone-add "$STUDENT_DOMAIN"
+ipa --server="$IPA_SERVER" dnsrecord-add "$STUDENT_DOMAIN" _kerberos \
+  --txt-rec="$IPA_REALM"
+----
+
+Create A/AAAA and PTR records for each lab host and publish the required NS delegation in the parent DNS zone when the DNS architecture calls for it. Verify forward and reverse lookups from the students' hosts and the IPA server. If DNS is external to IPA, create equivalent zone/records there. Do not create a new realm or install another IPA server for this shared-realm model.
+
+Check the realm mapping:
+
+[source,bash]
+----
+dig +short TXT "_kerberos.${STUDENT_DOMAIN}"
+----
+
+Expected TXT data includes `"IPA.EXAMPLE.COM"` (or the exact configured `IPA_REALM`).
+
+=== 5. Enroll and place lab hosts into the student host group
+
+Prepare each host with the site's approved RHEL 9 image and DISA STIG configuration. For each host, confirm forward/reverse DNS, time synchronization, IPA reachability, and host enrollment. The student role can create host entries whose FQDN matches its filter, but only the provisioning administrator enrolls hosts and adds them to the student's host group. This keeps students from changing the policy boundary by moving machines between groups. An ungrouped host entry receives no SSH, sudo, or hostgroup-scoped certificate access.
+
+Example enrollment commands on `logsender.student-1001.ipa.example.com` (run with root privileges on the host; replace `loglistener` for the aggregator):
+
+[source,bash]
+----
+hostname -f
+ipa-client-install --domain="${IPA_DOMAIN}" --realm="${IPA_REALM}" \
+  --server="${IPA_SERVER}" --mkhomedir
+----
+
+After enrollment, an IPA administrator adds the host to the correct host group:
+
+[source,bash]
+----
+ipa --server="$IPA_SERVER" hostgroup-add-member "student-${STUDENT_ID}-hosts" \
+  --hosts="logsender.student-${STUDENT_ID}.${IPA_DOMAIN}"
+ipa --server="$IPA_SERVER" hostgroup-add-member "student-${STUDENT_ID}-hosts" \
+  --hosts="loglistener.student-${STUDENT_ID}.${IPA_DOMAIN}"
+----
+
+In a repeatable environment, do this through the workshop provisioning pipeline. Do not let a student add a host to a host group that is used by another student.
+
+== Verify the IPA configuration
+
+Run the following CLI checks as the IPA administrator. Set the same values used during provisioning:
+
+[source,bash]
+----
+STUDENT_ID=1001
+STUDENT_USER=jsmith.adm
+STUDENT_DOMAIN="student-${STUDENT_ID}.ipa.example.com"
+----
+
+=== CLI verification: groups, role, and permissions
+
+[source,bash]
+----
+ipa group-show "student-${STUDENT_ID}-users" --all
+ipa group-show "student-${STUDENT_ID}-users" --all | grep -F "$STUDENT_USER"
+ipa hostgroup-show "student-${STUDENT_ID}-hosts" --all
+ipa role-show "student-${STUDENT_ID}-workshop-admin" --all
+ipa privilege-show "student-${STUDENT_ID}-host-service-management" --all
+ipa permission-show "student-${STUDENT_ID}-manage-host-entries" --all
+ipa permission-show "student-${STUDENT_ID}-manage-service-entries" --all
+ipa permission-show "student-${STUDENT_ID}-add-host-entries" --all
+ipa permission-show "student-${STUDENT_ID}-add-service-entries" --all
+----
+
+Confirm each host permission filter matches only the student's FQDN suffix and its subtree is `cn=computers,cn=accounts,...`. Confirm each service permission filter matches only service principals for that DNS suffix and the exact shared realm. Verify the write permissions do not include `fqdn` or `krbprincipalname`. Confirm the role has no global `admins`, Host Administrators, or broad service-administration privilege.
+
+=== CLI verification: HBAC and sudo
+
+[source,bash]
+----
+ipa hbacrule-show "student-${STUDENT_ID}-ssh-to-lab-hosts" --all
+ipa sudorule-show "student-${STUDENT_ID}-admin-on-lab-hosts" --all
+ipa hbacrule-find --user="$STUDENT_USER" --host="logsender.${STUDENT_DOMAIN}" --service=sshd
+ipa hbacheck --user="$STUDENT_USER" --host="logsender.${STUDENT_DOMAIN}" --service=sshd
+----
+
+The HBAC evaluation should allow the student's SSH to a host in the student's host group and deny a host belonging only to another student's host group. `hbacheck` availability/options can differ by IdM version; if unavailable, use `ipa hbacrule-find` and a live SSH test. On the enrolled host, verify the sudo rule is present with `sudo -l -U "$STUDENT_USER"` as root.
+
+=== CLI verification: certificate ACL
+
+[source,bash]
+----
+ipa caacl-show "student-${STUDENT_ID}-lab-service-certificates" --all
+ipa caacl-find
+ipa caacl-show hosts_services_caIPAserviceCert --all
+----
+
+Check the student ACL's CA is `ipa`, profile is `caIPAserviceCert`, and target is the student's host group. Review every other enabled CA ACL that could match the same profile or hosts. A broader matching ACL may independently authorize requests; test an out-of-scope host to validate effective behavior.
+
+=== CLI verification: positive and negative student authorization tests
+
+From an enrolled administration host, switch to the student identity (use a secure password prompt):
+
+[source,bash]
+----
+kdestroy
+kinit "$STUDENT_USER"
+klist
+----
+
+The following positive test should succeed for a prepared host within the student's subdomain:
+
+[source,bash]
+----
+ipa host-show "logsender.${STUDENT_DOMAIN}"
+ipa host-mod "logsender.${STUDENT_DOMAIN}" --desc="student scope test"
+ipa host-add "permission-test.${STUDENT_DOMAIN}" --force
+ipa service-add "syslog/logsender.${STUDENT_DOMAIN}"
+----
+
+The following negative tests should fail with an authorization/permission error. Select an existing host and service owned by another student:
+
+[source,bash]
+----
+ipa host-mod logsender.student-1002.ipa.example.com --desc="must be denied"
+ipa service-add syslog/logsender.student-1002.ipa.example.com
+----
+
+If an out-of-scope change succeeds, stop the workshop rollout and inspect the effective role memberships, global admin membership, permissions, and legacy broad permissions. Read visibility can differ from modification rights; judge the boundary by prohibited modifications and certificate requests failing, not only by whether `host-show` returns data. The temporary host entry is not added to a host group and does not receive SSH, sudo, or certificate privileges; have the IPA administrator remove it after the exercise.
+
+Return to an administrator identity for further policy work:
+
+[source,bash]
+----
+kdestroy
+kinit admin
+----
+
+== Verify through the IdM Web UI
+
+Sign in at `https://idm01.ipa.example.com/ipa/ui/` as an IPA administrator. Exact menu labels may vary slightly by RHEL 9 IdM update.
+
+. Under *Identity* -> *Groups*, open `student-<ID>-users`; confirm only the assigned student users are members.
+. Under *Identity* -> *Host Groups*, open `student-<ID>-hosts`; confirm only hosts with FQDNs ending in `.student-<ID>.ipa.example.com` are members.
+. Under *IPA Server* -> *Role-Based Access Control* -> *Roles*, open `student-<ID>-workshop-admin`; inspect its members and privileges.
+. Open the associated privilege and both permissions. Confirm the target filters and LDAP subtrees restrict host and service entries to this student's DNS suffix. Check that no privilege grants broad host/service administration.
+. Under *Policy* -> *Host-Based Access Control*, inspect the student's SSH rule. Confirm its user group, host group, and `sshd` service.
+. Under *Policy* -> *Sudo*, inspect the student's sudo rule. Confirm it targets only the student's user and host groups and has the intended lab command scope.
+. Under *Authentication* -> *Certificates* -> *CA ACLs*, inspect the student's certificate ACL and all other ACLs that might match. Confirm the allowed CA, profile, and student host group.
+
+For a student-scope check, open a separate private browser session, authenticate as the student account, and attempt an allowed change to one of their host records. Then attempt to modify another student's host. The first should be authorized; the second must be denied. Do not perform negative tests by deleting records or changing security policy.
+
+== Test service-certificate issuance
+
+On a host enrolled in the student's host group, request a certificate with the host's enrolled identity. This sample requests a service principal used by the log-forwarding lab. The `syslog/<FQDN>` service must exist in IPA first; the student may create only a service principal matching their suffix through the scoped service permission.
+
+[source,bash]
+----
+FQDN="$(hostname -f)"
+SERVICE_PRINCIPAL="syslog/${FQDN}"
+sudo ipa-getcert request \
+  -K "$SERVICE_PRINCIPAL" \
+  -D "$FQDN" \
+  -f /etc/pki/tls/certs/rsyslog-tls.crt \
+  -k /etc/pki/tls/private/rsyslog-tls.key
+sudo ipa-getcert list
+----
+
+Check `ipa-getcert list` until the request has an issued certificate and `ca-error` is empty. Verify the certificate exists, has the expected subject/SAN, and chains to the IPA CA.
+
+[source,bash]
+----
+sudo openssl x509 -in /etc/pki/tls/certs/rsyslog-tls.crt -noout -subject -issuer -dates -ext subjectAltName
+sudo openssl verify -CAfile /etc/ipa/ca.crt /etc/pki/tls/certs/rsyslog-tls.crt
+----
+
+Repeat on a host outside the student's host group using that host's own identity and a service principal outside the student's suffix. The scoped CA ACL must not authorize that request. If it succeeds, inspect all other enabled CA ACLs before proceeding.
+
+== Operational and security notes
+
+* Keep students out of the global `admins` group. Custom roles are for task assignment; the target filters and permissions define the actual LDAP boundary.
+* The script grants full sudo on the student's lab hosts. Do not reuse that policy for production systems.
+* Host-group membership is security-sensitive. Keep it under the provisioning team's control.
+* CA ACLs are additive in effect: audit all matching ACLs, especially any ACL with host category `all` or an unrestricted host/service grant.
+* Certificate issuance is performed with the enrolled host's identity; students should not be given the IPA CA private key or administrator Kerberos credentials.
+* This configuration does not provide independent realm-level tenants. Use separate IPA deployments if a hard isolation boundary is required.
+
+== References
+
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_idm_users_groups_hosts_and_access_control_rules/managing-role-based-access-controls-using-the-idm-web-ui_managing-users-groups-hosts[Red Hat Enterprise Linux 9: Managing role-based access controls]
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_certificates_in_idm/creating-and-managing-certificate-profiles-in-identity-management_managing-certificates-in-idm[Red Hat Enterprise Linux 9: Creating and managing certificate profiles]
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/managing_idm_users_groups_hosts_and_access_control_rules/index[Red Hat Enterprise Linux 9: Managing IdM users, groups, hosts, and access control rules]

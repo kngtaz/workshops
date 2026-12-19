@@ -28,27 +28,63 @@ All three servers are assumed to have been provisioned, hardened to the RHEL 9 D
 |Role |Example FQDN |Identity and responsibility
 
 |Log sender
-|+logsender.ipa.example.com+
+|+logsender01.ipa-1001.example.com+
 |RHEL 9 host; rsyslog client; owns its private key and sender certificate
 
 |Log aggregator
-|+logagg.ipa.example.com+
+|+logagg01.ipa-1001.example.com+
 |RHEL 9 host; rsyslog TLS listener; validates and accepts the permitted sender
 
 |Identity service
-|+ipa.ipa.example.com+ (example only)
-|IPA domain +ipa.example.com+; Kerberos realm +IPA.EXAMPLE.COM+; internal CA issues certificates
+|+rh9idm01.ipa-1001.example.com+ (example only)
+|IPA domain +ipa-1001.example.com+; Kerberos realm +IPA-1001.EXAMPLE.COM+; internal CA issues certificates
 |===
 
 [NOTE]
 ====
-The IPA server's exact hostname was not specified. Substitute its real FQDN when connecting to or administering IPA. Sender and aggregator FQDNs are workshop examples; change them consistently if your DNS records use different names.
+Use the assigned student ID in place of 1001 throughout the example. The IPA DNS domain follows +ipa-<studentid>.example.com+ and the IPA server follows +rh9idm01.ipa-<studentid>.example.com+. Verify the example sender and aggregator FQDNs against the lab DNS records.
 ====
+
+=== Student-specific IPA domain and administrator
+
+Each student receives an isolated IPA domain. The examples in this workshop use student ID 1001; replace 1001 consistently with the assigned student ID.
+
+[cols="1,2",options="header"]
+|===
+|Item |Example for John Smith, student ID 1001
+
+|IPA DNS domain
+|+ipa-1001.example.com+
+
+|IPA server
+|+rh9idm01.ipa-1001.example.com+
+
+|Kerberos realm
+|+IPA-1001.EXAMPLE.COM+
+
+|Student administrator username
+|+jsmith.adm+ (first initial, last name, then +.adm+)
+
+|Initial training password
+|+Smith!1001+ (last name followed by an exclamation mark and student ID)
+|===
+
+Create one named administrator account per student inside that student's IPA domain; do not share the built-in IPA +admin+ account. For the example user, an IPA administrator can create the account and grant it domain administrator privileges:
+
+[source,bash]
+----
+ipa user-add jsmith.adm --first=John --last=Smith --password
+ipa group-add-member admins --users=jsmith.adm
+----
+
+Set the initial password to +Smith!1001+ when prompted. The student should change it at first login. This predictable formula is for an isolated, temporary classroom lab only; do not use it for production or reuse it outside the workshop. Never place actual student passwords in the repository.
+
+All hostnames in this workshop use +ipa-1001.example.com+. Use each student's assigned ID in the domain, IPA server FQDN, Kerberos realm, certificate names, and rsyslog peer rules.
 
 === Network paths
 
 * Both RHEL hosts must reach the IPA services needed for normal domain operation and certificate enrollment.
-* The sender must resolve and reach +logagg.ipa.example.com+ on TCP port +6514+.
+* The sender must resolve and reach +logagg01.ipa-1001.example.com+ on TCP port +6514+.
 * The aggregator should accept TCP +6514+ only from approved log senders at the host and network firewalls.
 * Do not expose the rsyslog listener to networks or hosts that have no logging requirement.
 
@@ -147,8 +183,8 @@ IPA enrollment says a host is recognized in the domain. It does not automaticall
 The supporting identity service provides the IPA directory, Kerberos realm, CA, and certmonger certificate lifecycle management. These support endpoint identity but do not replace the collector's access policy.
 
 . The sender resolves the aggregator FQDN and opens TCP/6514.
-. TLS begins. The sender checks that the aggregator certificate chains to the IPA CA and matches +logagg.ipa.example.com+.
-. The aggregator checks the sender certificate chain and requires the permitted peer name +logsender.ipa.example.com+.
+. TLS begins. The sender checks that the aggregator certificate chains to the IPA CA and matches +logagg01.ipa-1001.example.com+.
+. The aggregator checks the sender certificate chain and requires the permitted peer name +logsender01.ipa-1001.example.com+.
 . When authentication and authorization checks pass, rsyslog sends messages over the encrypted connection.
 . The aggregator writes or forwards events according to its logging rules. The receiving system should preserve trusted source attribution and monitor for missing or delayed logs.
 
@@ -186,8 +222,8 @@ As an IPA administrator, register service principals for the rsyslog endpoints. 
 
 [source,bash]
 ----
-ipa service-add syslog/logsender.ipa.example.com
-ipa service-add syslog/logagg.ipa.example.com
+ipa service-add syslog/logsender01.ipa-1001.example.com
+ipa service-add syslog/logagg01.ipa-1001.example.com
 ----
 
 If a principal already exists, inspect it rather than creating a duplicate. Follow your organization's IdM ownership and certificate-profile procedures.
@@ -201,8 +237,8 @@ On the sender, create a protected certificate directory and request its certific
 install -d -m 0700 /etc/rsyslog/tls
 
 ipa-getcert request \
-  -K syslog/logsender.ipa.example.com \
-  -D logsender.ipa.example.com \
+  -K syslog/logsender01.ipa-1001.example.com \
+  -D logsender01.ipa-1001.example.com \
   -f /etc/rsyslog/tls/logsender.crt \
   -k /etc/rsyslog/tls/logsender.key \
   -C "systemctl restart rsyslog"
@@ -215,8 +251,8 @@ On the aggregator, request its own certificate and key:
 install -d -m 0700 /etc/rsyslog/tls
 
 ipa-getcert request \
-  -K syslog/logagg.ipa.example.com \
-  -D logagg.ipa.example.com \
+  -K syslog/logagg01.ipa-1001.example.com \
+  -D logagg01.ipa-1001.example.com \
   -f /etc/rsyslog/tls/logagg.crt \
   -k /etc/rsyslog/tls/logagg.key \
   -C "systemctl restart rsyslog"
@@ -259,7 +295,7 @@ The configurations below refer directly to +/etc/ipa/ca.crt+. If local RHEL poli
 
 === Step 5: Configure the aggregator first
 
-On +logagg.ipa.example.com+, install the GnuTLS driver if it is not already installed:
+On +logagg01.ipa-1001.example.com+, install the GnuTLS driver if it is not already installed:
 
 [source,bash]
 ----
@@ -281,7 +317,7 @@ module(
   StreamDriver.Name="gtls"
   StreamDriver.Mode="1"
   StreamDriver.AuthMode="x509/name"
-  PermittedPeer=["logsender.ipa.example.com"]
+  PermittedPeer=["logsender01.ipa-1001.example.com"]
 )
 
 input(
@@ -306,7 +342,7 @@ The simple port command opens TCP/6514 in the selected zone. In production, rest
 
 === Step 6: Configure the sender
 
-On +logsender.ipa.example.com+, install the same rsyslog packages. Create +/etc/rsyslog.d/10-tls-forward.conf+:
+On +logsender01.ipa-1001.example.com+, install the same rsyslog packages. Create +/etc/rsyslog.d/10-tls-forward.conf+:
 
 [source,rsyslog]
 ----
@@ -318,13 +354,13 @@ global(
 
 *.* action(
   type="omfwd"
-  target="logagg.ipa.example.com"
+  target="logagg01.ipa-1001.example.com"
   port="6514"
   protocol="tcp"
   StreamDriver="gtls"
   StreamDriverMode="1"
   StreamDriverAuthMode="x509/name"
-  StreamDriverPermittedPeers="logagg.ipa.example.com"
+  StreamDriverPermittedPeers="logagg01.ipa-1001.example.com"
   action.resumeRetryCount="-1"
   queue.type="LinkedList"
   queue.filename="secure-forward"
@@ -351,22 +387,28 @@ systemctl restart rsyslog
 systemctl --no-pager --full status rsyslog
 ----
 
-On the sender, generate a uniquely identifiable event:
+From an authorized admin workstation, use SSH to run +logger+ on the sender. This produces a uniquely identifiable event on the sender, which rsyslog forwards to the aggregator:
 
 [source,bash]
 ----
-logger -p authpriv.notice "ZT-ICAM workshop test from logsender.ipa.example.com"
+ssh jsmith.adm@logsender01.ipa-1001.example.com \\
+  'logger -p user.notice -t workshop "ZT-ICAM SSH forwarding test from logsender01"'
 ----
+
+Use the SSH credential authorized for the lab, such as the student's SSH key. The account must be permitted to log in to the sender. The explicit +logger+ marker makes the forwarded event easy to locate.
 
 On the aggregator, look for the message in the configured destination (with the default RHEL ruleset, commonly +/var/log/messages+):
 
 [source,bash]
 ----
-grep -F "ZT-ICAM workshop test" /var/log/messages
+sudo grep -F "ZT-ICAM SSH forwarding test" /var/log/messages
 journalctl -u rsyslog --since "10 minutes ago" --no-pager
 ----
 
-Record evidence: successful TLS connection, successful message receipt, correct sender attribution, and no rsyslog configuration or certificate errors.
+Record evidence: successful TLS connection, successful message receipt, expected sender name, and no rsyslog configuration or certificate errors.
+
+For the domain-wide version of this lab, continue with the link:Domain_Wide_mTLS_Log_Forwarding_Addendum.adoc[Domain-Wide mTLS Log Forwarding Addendum]. It adds another sender and changes the collector's peer policy to admit mTLS clients whose certificates identify hosts in this student's IPA DNS domain.
+
 
 == Guided troubleshooting exercise
 

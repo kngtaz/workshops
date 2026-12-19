@@ -167,7 +167,57 @@ input(
 
 For each student, replace +1001+ in the permitted peer with that student's ID. Keep the listener's CA file pointed at the approved IPA CA certificate. The input accepts TLS only; do not add a plain TCP or UDP remote-log listener as a fallback.
 
-Allow TCP/6514 in the appropriate host firewall zone only from the student's lab network or other approved source range. The firewall scope controls network reachability; the mTLS certificate chain and permitted DNS name control which authenticated peers rsyslog accepts. If there are several student domains on a shared aggregator, do not use a broad +*.example.com+ rule. Use one exact wildcard per authorized student domain, for example:
+On the aggregator, check the firewall service and active zone before adding a rule. The IP source must be the approved sender address or smallest lab subnet containing the authorized senders; a DNS domain is not a firewalld identity selector. Replace the example zone and address below:
+
+[source,bash]
+----
+sudo systemctl is-enabled firewalld
+sudo systemctl is-active firewalld
+sudo firewall-cmd --state
+sudo firewall-cmd --get-active-zones
+
+ZONE="public"             # replace with the active zone for the receiving interface
+SOURCE="192.0.2.0/28"      # replace with the approved student log-sender subnet
+RULE="rule family='ipv4' source address='$SOURCE' port port='6514' protocol='tcp' accept"
+
+sudo firewall-cmd --permanent --zone="$ZONE" --add-rich-rule="$RULE"
+sudo firewall-cmd --reload
+sudo firewall-cmd --zone="$ZONE" --query-rich-rule="$RULE"
+sudo firewall-cmd --permanent --zone="$ZONE" --query-rich-rule="$RULE"
+sudo firewall-cmd --zone="$ZONE" --list-all
+----
+
+If the +--add-rich-rule+ command reports that the identical rule is already enabled, verify it with both query commands instead of adding a duplicate. Both rule queries should return +yes+. Confirm the active zone is bound to the receiver interface. If firewalld is inactive or the address scope is unclear, stop and ask the instructor. Ask the network firewall owner to verify the upstream path as well. The firewall limits network reachability; rsyslog's certificate validation and permitted-name rule make the domain identity decision.
+
+RHEL also requires the port to have the correct SELinux type. Run the check on the aggregator and each sender:
+
+[source,bash]
+----
+sudo semanage port -l | grep -w 6514
+----
+
+If TCP/6514 is not already assigned to +syslog_tls_port_t+ and has no conflicting type, apply the TLS syslog label on the host where it is missing:
+
+[source,bash]
+----
+sudo semanage port -a -t syslog_tls_port_t -p tcp 6514
+sudo semanage port -l | grep '^syslog_tls_port_t'
+----
+
+If the port belongs to another SELinux type, do not remap it without instructor approval. The +semanage+ command is provided by +policycoreutils-python-utils+.
+
+After configuring the listener and firewall, confirm the service is enabled and listening on TCP/6514:
+
+[source,bash]
+----
+sudo systemctl is-enabled rsyslog
+sudo systemctl is-active rsyslog
+sudo ss -lntp 'sport = :6514'
+----
+
+The listener socket should be present. A firewall rule alone does not start rsyslog or make it listen. If the service is not active or no socket appears, validate the config with +rsyslogd -N 1+ and inspect +journalctl -u rsyslog+ before running the tests.
+
+If there are several student domains on a shared aggregator, do not use a broad +*.example.com+ rule. Use one exact wildcard per authorized student domain, for example:
 
 [source,rsyslog]
 ----
@@ -179,7 +229,36 @@ PermittedPeer=[
 
 == Test each listener rule
 
-Run the policies one at a time on the aggregator. After changing the module policy, validate the configuration and restart rsyslog. Use an SSH credential authorized for each sender; the named account must be allowed to log in to that host.
+Before testing, check the aggregator listener and each sender's forwarding service. Run these checks on the aggregator:
+
+[source,bash]
+----
+sudo rsyslogd -N 1
+sudo systemctl is-enabled rsyslog
+sudo systemctl is-active rsyslog
+sudo systemctl is-active firewalld
+sudo firewall-cmd --state
+sudo ss -lntp 'sport = :6514'
+sudo firewall-cmd --get-active-zones
+----
+
+Confirm the receiver is listening on TCP/6514 and its active-zone rule includes only the approved source range. On each sender, verify the client is enabled and active:
+
+[source,bash]
+----
+sudo rsyslogd -N 1
+sudo systemctl is-enabled rsyslog
+sudo systemctl is-active rsyslog
+----
+
+If a sender's connection is not reaching the listener, test TCP reachability from that sender. This does not test TLS identity or authorization:
+
+[source,bash]
+----
+timeout 3 bash -c ':</dev/tcp/logagg01.ipa-1001.example.com/6514' && echo "TCP/6514 reachable"
+----
+
+Run the policies one at a time on the aggregator. After each policy change, validate the configuration, restart rsyslog, and confirm the service remains active and the socket is still listening before sending the marked event. Use an SSH credential authorized for each sender; the named account must be allowed to log in to that host.
 
 The +logger+ command runs on the remote Linux host, writes a distinctive +user.notice+ message locally, and lets rsyslog forward it over the configured connection.
 
@@ -219,6 +298,8 @@ Validate and restart the listener:
 ----
 rsyslogd -N 1
 systemctl restart rsyslog
+systemctl is-active rsyslog
+ss -lntp 'sport = :6514'
 ----
 
 From the authorized admin workstation, run the SSH +logger+ command above. Confirm the marked event appears in the aggregator's log destination and identifies the expected sender.
@@ -327,4 +408,6 @@ A failed check should be diagnosed at the layer that denied access. Do not weake
 * https://docs.rsyslog.com/doc/tutorials/tls_cert_server.html[rsyslog: Setting up the Central Server] — permitted peer domain wildcards.
 * https://docs.rsyslog.com/doc/reference/parameters/imtcp-permittedpeer.html[rsyslog imtcp PermittedPeer parameter] — listener peer allowlist.
 * https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/assembly_configuring-a-remote-logging-solution_security-hardening[Red Hat Enterprise Linux 9: Configuring TLS-encrypted remote logging] — RHEL 9 TLS logging configuration.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_firewalls_and_packet_filters/using-and-configuring-firewalld_firewall-packet-filters[Red Hat Enterprise Linux 9: Using and configuring firewalld] — checking active zones and applying firewall rules.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/using_selinux/index[Red Hat Enterprise Linux 9: Using SELinux] — port labeling for services using non-default ports.
 * https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_certificates_in_idm/using-certmonger_recovering-from-expired-system-certificates[Red Hat Enterprise Linux 9: Obtaining an IdM certificate for a service using certmonger] — certificate request and renewal.

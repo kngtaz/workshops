@@ -88,6 +88,26 @@ All hostnames in this workshop use +ipa-1001.example.com+. Use each student's as
 * The aggregator should accept TCP +6514+ only from approved log senders at the host and network firewalls.
 * Do not expose the rsyslog listener to networks or hosts that have no logging requirement.
 
+=== Required services, ports, and firewall checks
+
+|===
+|Traffic |Required service or control |Expected state
+
+|Admin workstation to lab hosts, TCP/22
+|+sshd+ and the existing SSH/firewall policy
+|Connection already works for the assigned trainee; do not open SSH more broadly
+
+|Sender to aggregator, TCP/6514
+|+rsyslog+ listener on the aggregator, firewalld source rule, and SELinux port label
+|Aggregator listens on TCP/6514; only approved sender addresses can reach it
+
+|Enrolled RHEL hosts to IPA services
+|IPA DNS, Kerberos, LDAP/HTTPS, CA, and related services allowed by the lab topology
+|Preconfigured for enrollment; do not alter IPA firewall rules for this rsyslog exercise
+|===
+
+A port appearing in a firewall rule does not prove that a service is listening. Verify both the rule and the service socket. A successful TCP connection does not prove that TLS certificate validation or the rsyslog peer policy succeeded.
+
 == Learning objectives
 
 By the end of the workshop, participants should be able to:
@@ -249,7 +269,10 @@ On each host, verify its FQDN and IPA enrollment. These are checks, not re-enrol
 hostname -f
 realm list
 getenforce
-systemctl is-active rsyslog
+systemctl is-active sshd sssd certmonger firewalld rsyslog
+systemctl is-enabled firewalld rsyslog
+sudo firewall-cmd --state
+sudo firewall-cmd --get-active-zones
 ----
 
 Confirm forward DNS for both logging hosts resolves to the intended addresses. Confirm time synchronization is healthy; certificate validity checks depend on correct system time.
@@ -403,19 +426,44 @@ input(
 )
 ----
 
-The listener accepts TLS only and permits the named sender identity. Open the port only where the network path requires it. Check the active zone and configure the host firewall according to the lab firewall policy:
+The listener accepts TLS only and permits the named sender identity. On the aggregator, verify firewalld is running, identify the active zone attached to the receiving interface, and add a source-restricted TCP/6514 rule. Replace +public+ with the active zone and +192.0.2.10/32+ with the sender's actual source address as seen by the aggregator:
 
 [source,bash]
 ----
-firewall-cmd --get-active-zones
-firewall-cmd --permanent --add-port=6514/tcp
-firewall-cmd --reload
+sudo systemctl is-enabled firewalld
+sudo systemctl is-active firewalld
+sudo firewall-cmd --state
+sudo firewall-cmd --get-active-zones
+
+ZONE="public"          # replace with the active zone for the receiving interface
+SOURCE="192.0.2.10/32" # replace with the approved sender source address
+RULE="rule family='ipv4' source address='$SOURCE' port port='6514' protocol='tcp' accept"
+
+sudo firewall-cmd --permanent --zone="$ZONE" --add-rich-rule="$RULE"
+sudo firewall-cmd --reload
+sudo firewall-cmd --zone="$ZONE" --query-rich-rule="$RULE"
+sudo firewall-cmd --permanent --zone="$ZONE" --query-rich-rule="$RULE"
+sudo firewall-cmd --zone="$ZONE" --list-all
 ----
 
-[NOTE]
-====
-The simple port command opens TCP/6514 in the selected zone. In production, restrict the source using the applicable firewalld zone or rich rules and upstream firewall or microsegmentation controls. Do not treat a broadly reachable listener as authorized merely because it requires a certificate.
-====
+If the +--add-rich-rule+ command reports that the identical rule is already enabled, do not add a duplicate; run the runtime and permanent query commands and continue only if both return +yes+. The query commands should return +yes+ for the runtime and permanent rules. Preserve any existing site-required rule and confirm that the selected zone is the one bound to the receiver interface. If firewalld is inactive, stop and ask the instructor to verify the lab's firewall policy; do not start or reconfigure it without authorization. Ask the instructor or network firewall owner to confirm that the upstream path also permits TCP/6514 from this sender to the aggregator.
+
+RHEL enforces SELinux on these hosts. Run the port-label check once on the aggregator and once on the sender; TCP/6514 should be labeled for TLS syslog:
+
+[source,bash]
+----
+sudo semanage port -l | grep -w 6514
+----
+
+If TCP/6514 is not already assigned to +syslog_tls_port_t+, and no conflicting port type is reported, add the TLS syslog SELinux port label on the host where it is missing:
+
+[source,bash]
+----
+sudo semanage port -a -t syslog_tls_port_t -p tcp 6514
+sudo semanage port -l | grep '^syslog_tls_port_t'
+----
+
+The +semanage+ command is provided by +policycoreutils-python-utils+. If the port is already assigned to a different SELinux type, or +semanage+ is unavailable, stop and ask the instructor rather than changing an existing port label. The network firewall rule, SELinux label, rsyslog listener, and mTLS peer policy are separate checks; all must allow the intended path.
 
 === Step 7: Configure the sender
 
@@ -455,13 +503,30 @@ On both systems, validate configuration syntax before restarting:
 rsyslogd -N 1
 ----
 
-If validation succeeds, restart and enable the service:
+If validation succeeds, start and enable the service, then check both its boot-time setting and current state:
 
 [source,bash]
 ----
-systemctl enable --now rsyslog
-systemctl restart rsyslog
-systemctl --no-pager --full status rsyslog
+sudo systemctl enable --now rsyslog
+sudo systemctl is-enabled rsyslog
+sudo systemctl is-active rsyslog
+sudo systemctl --no-pager --full status rsyslog
+----
+
+On the aggregator, confirm that rsyslog owns a listening TCP/6514 socket and recheck the firewall state:
+
+[source,bash]
+----
+sudo ss -lntp 'sport = :6514'
+sudo firewall-cmd --state
+sudo firewall-cmd --get-active-zones
+----
+
+The socket check should show a listener on TCP/6514. From the sender, verify that the aggregator's TCP port is reachable. This tests network reachability only; it does not validate TLS or the rsyslog peer identity:
+
+[source,bash]
+----
+timeout 3 bash -c ':</dev/tcp/logagg01.ipa-1001.example.com/6514' && echo "TCP/6514 reachable"
 ----
 
 From an authorized admin workstation, use SSH to run +logger+ on the sender. This produces a uniquely identifiable event on the sender, which rsyslog forwards to the aggregator:
@@ -569,6 +634,8 @@ Then ask what would change when moving from one sender to an enterprise service:
 * https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/accessing_identity_management_services/index[Red Hat Enterprise Linux 9: Accessing Identity Management services] — IdM log locations and audit logging guidance.
 
 * https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/assembly_configuring-a-remote-logging-solution_security-hardening[Red Hat Enterprise Linux 9 Security hardening: Configuring a remote logging solution] — rsyslog TLS receiver and forwarder configuration, packages, and validation.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_firewalls_and_packet_filters/using-and-configuring-firewalld_firewall-packet-filters[Red Hat Enterprise Linux 9: Using and configuring firewalld] — checking active zones and applying firewall rules.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/using_selinux/index[Red Hat Enterprise Linux 9: Using SELinux] — port labeling for services using non-default ports.
 * https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_certificates_in_idm/using-certmonger_recovering-from-expired-system-certificates[Red Hat Enterprise Linux 9: Obtaining an IdM certificate for a service using certmonger] — service certificate request and renewal workflow.
 * https://dodcio.defense.gov/Portals/0/Documents/Cyber/ICAM_Strategy.pdf[DoD Identity, Credential, and Access Management Strategy] — enterprise ICAM goals and shared-service direction.
 * https://dodcio.defense.gov/Portals/0/Documents/Cyber/DoD_Enterprise_ICAM_Reference_Design.pdf[DoD Enterprise ICAM Reference Design] — identity, credential, attribute, and access-management capabilities.

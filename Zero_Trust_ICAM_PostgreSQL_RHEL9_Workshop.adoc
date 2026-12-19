@@ -1,0 +1,812 @@
+= Zero Trust ICAM for PostgreSQL on RHEL 9
+:doctype: book
+:toc: left
+:toclevels: 3
+:sectnums:
+:source-highlighter: rouge
+:revnumber: 1.0
+:revdate: 2026-12-18
+
+Secure access to an external PostgreSQL service using IdM identities, TLS client certificates, Kerberos, and database roles
+
+[.lead]
+A practical workshop for junior Linux system administrators. Extend the RHEL 9 rsyslog mTLS lab into an application-data scenario: verify the database server and client, authenticate human and service identities, and grant only the database privileges each identity needs.
+
+
+== Workshop purpose
+
+The rsyslog workshop demonstrates that a trusted network path is not enough to authorize a host. This workshop applies the same Zero Trust ICAM ideas to a PostgreSQL server that runs separately from an application host.
+
+PostgreSQL makes the access decision in layers. The client validates the database server's TLS identity. The database applies a connection rule, authenticates the connecting person or service, and then checks PostgreSQL role and object privileges. Passing one layer does not grant access at the next layer.
+
+The central distinction is:
+
+* *IdM identities and credentials* establish and manage people, hosts, service principals, Kerberos tickets, and certificates.
+* *PostgreSQL roles and grants* decide which databases and data operations an authenticated identity may use.
+* *Network and host controls* limit where the connection can originate and which service can be reached.
+
+IdM domain membership alone does not automatically create a PostgreSQL login or grant database access. The lab explicitly maps identities to database roles and grants only the needed permissions.
+
+== Audience, duration, and prerequisites
+
+This workshop assumes foundational Zero Trust knowledge and basic RHEL command-line skills. No PostgreSQL administration experience is required.
+
+* Suggested duration: 4 hours, plus an optional 60-minute Kerberos extension.
+* The three RHEL 9 systems are provisioned, hardened to the RHEL 9 DISA STIG, and enrolled in the student's IPA domain.
+* An IPA internal CA is available and certificate enrollment works on enrolled clients.
+* The PostgreSQL host is either a clean lab host or has an instructor-approved PostgreSQL instance with no production data.
+* The trainee has an authorized SSH credential and the assigned named IPA administrator account.
+* The instructor has selected a PostgreSQL stream available from the lab's RHEL 9 repositories. These instructions use PostgreSQL 16; do not switch a populated database cluster to another stream during class.
+
+[IMPORTANT]
+====
+Do not weaken STIG controls, broaden database or SSH access, reuse production credentials, or disable certificate and hostname validation to make the exercise pass. These commands are for an isolated classroom lab. Review and adapt all settings through the site's change process before any operational use.
+====
+
+== Lab environment
+
+The example student ID is +1001+. Replace it with the assigned ID in every DNS name and Kerberos realm. The +appclient01+ host represents an application server or trusted administration client. The database is external to that application host.
+
+[cols="1,2,2,3",options="header"]
+|===
+|Role |Example FQDN |Example identity |Responsibility
+
+|Identity service
+|+rh9idm01.ipa-1001.example.com+
+|IPA domain +ipa-1001.example.com+; realm +IPA-1001.EXAMPLE.COM+
+|User and host directory, Kerberos KDC, internal CA, certificate lifecycle
+
+|PostgreSQL server
+|+pgdb01.ipa-1001.example.com+
+|Service principal +postgres/pgdb01.ipa-1001.example.com+
+|External RHEL 9 database service; validates TLS client certificates and database authentication
+
+|Application client
+|+appclient01.ipa-1001.example.com+
+|Service principal +postgres/appclient01.ipa-1001.example.com+
+|RHEL 9 host that represents an application connecting to the database
+|===
+
+[NOTE]
+====
+The sample addresses +192.0.2.10+ and +192.0.2.20+ used below are documentation-only addresses. Replace them with the database and application-client addresses resolved in your lab. Do not copy those example addresses into a live network configuration.
+====
+
+=== Student account
+
+Use the assigned student administrator account, for example +jsmith.adm+ for John Smith. The initial training password follows the classroom formula +Smith!1001+; change it at first login and never reuse it outside the isolated lab. Do not use the shared built-in IPA +admin+ account for routine student work.
+
+=== Network flows
+
+[cols="1,1,2",options="header"]
+|===
+|Source |Destination |Purpose
+
+|Admin workstation
+|IPA server and assigned lab hosts
+|SSH and IPA Web UI, as permitted by the lab's HBAC and firewall policy
+
+|PostgreSQL server and application client
+|IPA services
+|Normal enrolled-host services, Kerberos, DNS, and certificate enrollment
+
+|Application client
+|PostgreSQL server TCP/5432
+|TLS-protected database connections from the approved application host
+
+|Other lab systems
+|PostgreSQL server TCP/5432
+|Denied unless explicitly required and authorized by the instructor
+|===
+
+=== Services and ports to check
+
+|===
+|Path |Service / port |What to confirm
+
+|Admin workstation to each lab host
+|+sshd+, TCP/22
+|The trainee can SSH using the assigned credential; host firewall policy permits only the approved admin path
+
+|Application client to PostgreSQL host
+|+postgresql.service+, TCP/5432
+|The PostgreSQL service is enabled and active, the process listens on the configured interface, and the host firewall allows only the approved client address
+
+|Enrolled hosts to IPA
+|IPA DNS, Kerberos, LDAP/HTTPS, CA, and related services required by the deployed topology
+|Pre-provisioned for enrollment and certificate issuance; do not change IPA firewall rules as part of this workshop
+|===
+
+Use +systemctl+, +ss+, +firewall-cmd+, and +pg_isready+ to check service state, listening sockets, host firewall state, and database reachability. A firewall rule does not prove that the service is listening, and a listening port does not prove that authentication or SQL authorization will succeed.
+
+The host firewall and network firewall restrict reachability. PostgreSQL TLS and authentication verify endpoint and user/service identity. PostgreSQL grants authorize database and object access. These controls work together; none replaces the others.
+
+== Learning objectives
+
+By the end of the workshop, trainees should be able to:
+
+* Describe the difference between a person, a host, a service principal, a TLS certificate, a Kerberos ticket, and a PostgreSQL role.
+* Explain why IPA enrollment does not by itself grant a database login or data access.
+* Verify IdM host and service objects from the CLI and Web UI.
+* Issue and inspect separate IdM certificates for the PostgreSQL server and client without copying private keys between hosts.
+* Require TLS and a trusted client certificate for a narrowly scoped PostgreSQL connection rule.
+* Distinguish client certificate validation from PostgreSQL user authentication.
+* Grant and test least-privilege PostgreSQL roles, including an intentional authorization denial.
+* Explain how Kerberos/GSSAPI can authenticate a named administrator in the optional extension.
+
+== Four-hour agenda
+
+[cols="1,3",options="header"]
+|===
+|Time |Activity
+
+|0:00–0:25
+|Identity, credential, authentication, authorization, and policy enforcement points
+
+|0:25–0:45
+|Connect to lab hosts and verify DNS, IPA enrollment, and PostgreSQL stream
+
+|0:45–1:15
+|Create and verify PostgreSQL service identities in IdM
+
+|1:15–2:00
+|Install or confirm PostgreSQL, request certificates, and configure server TLS
+
+|2:00–2:35
+|Create database roles and grant narrow data permissions
+
+|2:35–3:20
+|Require mTLS plus database authentication; configure the client and test access
+
+|3:20–3:45
+|Run negative tests, inspect evidence, and troubleshoot denials
+
+|3:45–4:00
+|Review the Zero Trust decisions and discuss production handoff
+|===
+
+== Concepts in plain language
+
+[cols="1,3",options="header"]
+|===
+|Term |Meaning in this lab
+
+|Person identity
+|The named trainee, such as +jsmith.adm+, authenticated by IPA/Kerberos or another approved mechanism.
+
+|Host identity
+|The enrolled RHEL system, represented by its IPA host object and its own local credentials.
+
+|Service identity
+|A Kerberos service principal or certificate identity for PostgreSQL or an application. It is not a human login.
+
+|Credential
+|Evidence used to authenticate an identity: a Kerberos ticket, a private key and certificate, or a database password.
+
+|Authentication
+|The checks that establish who or what is connecting. Here, PostgreSQL can validate a client certificate and authenticate a PostgreSQL role with SCRAM or, in the extension, GSSAPI/Kerberos.
+
+|Authorization
+|The permissions granted after authentication: for example, permission to connect to +inventorydb+, read a table, or insert a row.
+
+|Policy enforcement point
+|The component that applies a rule. The firewall enforces network reachability; PostgreSQL's +pg_hba.conf+ enforces connection/authentication rules; PostgreSQL's role and grant system enforces data permissions.
+
+|Policy decision
+|The decision derived from identity, connection attributes, authentication method, and requested database operation. PostgreSQL evaluates its configured rules at connection and query time.
+|===
+
+== Architecture and trust boundaries
+
+The data path contains independent checks:
+
+. The application client resolves the database FQDN and reaches only the approved address and port.
+. The client validates the PostgreSQL server certificate chain and FQDN. It fails if the trusted CA or server name does not match.
+. PostgreSQL requires the client to present a certificate issued by the configured trusted CA, using the selected +pg_hba.conf+ rule.
+. PostgreSQL authenticates the database role. In the core exercise this is a SCRAM password; the certificate establishes a trusted client endpoint.
+. PostgreSQL checks database, schema, and table privileges before allowing the requested operation.
+. PostgreSQL records connection and authentication outcomes in its logs. The exercise preserves the host identity, database role, and result for review.
+
+[IMPORTANT]
+====
+The core lab uses +clientcert=verify-ca+ with +scram-sha-256+: PostgreSQL checks that the client presents a certificate chaining to the trusted IPA CA, while SCRAM authenticates the PostgreSQL login. The certificate's CN is not used as the database username in this configuration. This separation is intentional. The optional GSSAPI extension demonstrates named-user Kerberos authentication and explicit identity mapping.
+====
+
+[WARNING]
+====
+The +verify-ca+ check validates the certificate chain; it does not match the client certificate to a particular hostname. In a lab where the IPA CA issues certificates for many hosts and services, any valid certificate from that CA could satisfy this part of the check if it also reaches the database. The narrow source address and SCRAM role provide additional controls. For production, evaluate a dedicated issuing CA or +clientcert=verify-full+ with an explicit certificate-to-database-role mapping, and test the chosen mapping with the deployed PostgreSQL and libpq versions.
+====
+
+== Hands-on lab
+
+=== Lab rules
+
+* Replace +1001+ and the example username with the values assigned to the trainee.
+* Use the authorized student account and the lab's SSH credential. If HBAC denies access, contact the instructor; do not bypass HBAC.
+* Run IPA administrative commands on the IPA server after obtaining a Kerberos ticket.
+* Run certificate requests on the host that will use each certificate. Keep every private key on that host.
+* Use +sudo -i+ for system changes on the PostgreSQL and client hosts, then +exit+ when finished. Run +ipa+ commands as the student identity, not from a root shell.
+* Back up PostgreSQL configuration before editing it. Preserve existing local access and site-required rules; add the lab rules before any broader matching rule.
+* Never use +trust+ for a remote database rule, expose TCP/5432 to an unapproved network, or grant the application role database superuser privileges.
+
+=== Step 1: Connect to each host over SSH
+
+From the authorized admin workstation, open a terminal and connect to the IPA host:
+
+[source,bash]
+----
+ssh jsmith.adm@rh9idm01.ipa-1001.example.com
+----
+
+Confirm the host and obtain a Kerberos ticket for the IPA CLI:
+
+[source,bash]
+----
+hostname -f
+kinit jsmith.adm
+klist
+----
+
+Open separate workstation terminals for the PostgreSQL host and application client:
+
+[source,bash]
+----
+ssh jsmith.adm@pgdb01.ipa-1001.example.com
+----
+
+[source,bash]
+----
+ssh jsmith.adm@appclient01.ipa-1001.example.com
+----
+
+If SSH is denied, ask the instructor to verify the credential and the lab's HBAC assignment. Do not change host access controls as part of this exercise.
+
+=== Step 2: Verify the starting state
+
+On each RHEL host, run:
+
+[source,bash]
+----
+hostname -f
+realm list
+getenforce
+timedatectl status
+systemctl is-active sshd sssd certmonger firewalld
+systemctl is-enabled firewalld
+sudo firewall-cmd --state
+sudo firewall-cmd --get-active-zones
+sudo ss -lntp 'sport = :22'
+----
+
+Confirm the expected FQDN, IPA domain, enforcing SELinux mode, and synchronized time. On the client and database host, verify forward DNS and capture the lab IP addresses:
+
+[source,bash]
+----
+getent ahostsv4 pgdb01.ipa-1001.example.com
+getent ahostsv4 appclient01.ipa-1001.example.com
+----
+
+Write down the database interface IP and the application-client source IP. Use these addresses in the PostgreSQL listen and firewall configuration and the narrow +pg_hba.conf+ rule. Do not use the documentation-only addresses from the environment table.
+
+=== Step 3: Create and verify IdM service identities
+
+On the IPA server, while signed in as +jsmith.adm+ with a valid Kerberos ticket, create the service principals if they do not already exist:
+
+[source,bash]
+----
+ipa service-add postgres/pgdb01.ipa-1001.example.com
+ipa service-add postgres/appclient01.ipa-1001.example.com
+----
+
+If IPA reports that a principal already exists, inspect it instead of adding it again. Verify the current state from the CLI:
+
+[source,bash]
+----
+ipa host-show pgdb01.ipa-1001.example.com --all
+ipa host-show appclient01.ipa-1001.example.com --all
+ipa service-show postgres/pgdb01.ipa-1001.example.com --all
+ipa service-show postgres/appclient01.ipa-1001.example.com --all
+----
+
+==== Verify in the IdM Web UI
+
+. From the admin workstation, open +https://rh9idm01.ipa-1001.example.com/ipa/ui/+.
+. Sign in as +jsmith.adm+ with the password changed at first login.
+. Under *Identity*, open *Hosts*. Search for +pgdb01.ipa-1001.example.com+ and +appclient01.ipa-1001.example.com+ and verify both host entries.
+. Under *Identity*, open *Services*. Search for +postgres/pgdb01.ipa-1001.example.com+ and +postgres/appclient01.ipa-1001.example.com+ and verify the service principals.
+
+Menu labels can differ slightly by IdM version and permissions. The Web UI and CLI show current object state. Historical change review depends on the IdM audit logging and retention configured by the lab.
+
+=== Step 4: Install or verify PostgreSQL on the database host
+
+Connect to +pgdb01.ipa-1001.example.com+ by SSH. Use an authorized administrative shell. If the instructor supplied a clean host, list the available module streams and install the stream selected for the class. These commands use PostgreSQL 16:
+
+[source,bash]
+----
+sudo -i
+dnf module list postgresql
+dnf module install -y postgresql:16/server
+postgresql-setup --initdb
+systemctl enable --now postgresql.service
+systemctl is-enabled postgresql.service
+systemctl is-active postgresql.service
+systemctl status postgresql.service --no-pager
+----
+
+Initialize the database cluster only if this is a clean lab instance and +/var/lib/pgsql/data+ has not already been initialized. Do not run +--initdb+ against an existing database. If PostgreSQL is already installed, record its version and use the existing approved stream.
+
+[source,bash]
+----
+su - postgres -c 'psql -Atc "SELECT version();"'
+exit
+----
+
+==== Configure the listener and firewall
+
+On the database host, use +sudoedit /var/lib/pgsql/data/postgresql.conf+. Set +listen_addresses+ to the database host's actual interface address used by the client, and set the port:
+
+[source,ini]
+----
+listen_addresses = '192.0.2.10'  # replace with pgdb01's lab interface address
+port = 5432
+----
+
+Do not leave multiple conflicting +listen_addresses+ entries. Set the PostgreSQL firewall rule to allow only the application-client address. Replace the example source IP with the address recorded in Step 2:
+
+[source,bash]
+----
+sudo systemctl is-active firewalld
+sudo firewall-cmd --state
+sudo firewall-cmd --get-active-zones
+
+ZONE="public"             # replace with the active zone for the PostgreSQL interface
+SOURCE="192.0.2.20/32"    # replace with the approved appclient01 source address
+RULE="rule family='ipv4' source address='$SOURCE' port port='5432' protocol='tcp' accept"
+
+sudo firewall-cmd --permanent --zone="$ZONE" --add-rich-rule="$RULE"
+sudo firewall-cmd --reload
+sudo firewall-cmd --zone="$ZONE" --query-rich-rule="$RULE"
+sudo firewall-cmd --permanent --zone="$ZONE" --query-rich-rule="$RULE"
+sudo firewall-cmd --zone="$ZONE" --list-all
+----
+
+If the +--add-rich-rule+ command reports that the identical rule is already enabled, verify it with both query commands instead of adding a duplicate. The runtime and permanent rule queries should return +yes+. Verify +ZONE+ is the active zone attached to the PostgreSQL interface. If firewalld is inactive or the interface is bound to a different zone, stop and ask the instructor to verify the lab policy; do not start or reconfigure the firewall without approval. Ask the network firewall owner to verify the upstream client-to-database TCP/5432 path as well. Do not open the PostgreSQL service to all lab networks.
+
+=== Step 5: Request the PostgreSQL server certificate
+
+On the IPA server, confirm the PostgreSQL service principal exists. On the PostgreSQL host, request the server certificate from the IPA CA. The private key stays on +pgdb01+.
+
+Open an authorized administrative shell on +pgdb01+ and run:
+
+[source,bash]
+----
+sudo -i
+ipa-getcert request \
+  -K postgres/pgdb01.ipa-1001.example.com \
+  -D pgdb01.ipa-1001.example.com \
+  -f /var/lib/pgsql/data/server.crt \
+  -k /var/lib/pgsql/data/server.key \
+  -C "chown postgres:postgres /var/lib/pgsql/data/server.crt /var/lib/pgsql/data/server.key && chmod 0400 /var/lib/pgsql/data/server.key && restorecon -F /var/lib/pgsql/data/server.crt /var/lib/pgsql/data/server.key && systemctl restart postgresql.service"
+ipa-getcert list
+----
+
+Wait until the request reports an issued certificate and an appropriate tracking status. The post-save command restores PostgreSQL ownership, private-key permissions, SELinux labels, and restarts PostgreSQL after issuance or renewal. If the lab's certificate profile or policy does not permit this request, stop and ask the IPA/PKI instructor; do not create a self-signed replacement.
+
+Inspect the certificate and key:
+
+[source,bash]
+----
+openssl x509 -in /var/lib/pgsql/data/server.crt -noout -subject -issuer -dates -ext subjectAltName -ext extendedKeyUsage
+stat -c '%U:%G %a %n' /var/lib/pgsql/data/server.key
+exit
+----
+
+Confirm the DNS SAN is +pgdb01.ipa-1001.example.com+, the issuer is the expected IPA CA, and only the PostgreSQL service can read the key.
+
+=== Step 6: Configure PostgreSQL TLS and client certificate verification
+
+On +pgdb01+, back up the configuration before editing it:
+
+[source,bash]
+----
+sudo cp -a /var/lib/pgsql/data/postgresql.conf /var/lib/pgsql/data/postgresql.conf.pre-zt-icam
+sudo cp -a /var/lib/pgsql/data/pg_hba.conf /var/lib/pgsql/data/pg_hba.conf.pre-zt-icam
+----
+
+Edit +/var/lib/pgsql/data/postgresql.conf+ and set the following values. Preserve other required site settings:
+
+[source,ini]
+----
+ssl = on
+ssl_ca_file = '/etc/ipa/ca.crt'
+ssl_cert_file = '/var/lib/pgsql/data/server.crt'
+ssl_key_file = '/var/lib/pgsql/data/server.key'
+password_encryption = 'scram-sha-256'
+log_connections = on
+----
+
+Edit +/var/lib/pgsql/data/pg_hba.conf+. Preserve local and instructor-approved entries. Add the following narrow rule before any broader remote rule. Replace +192.0.2.20/32+ with the application-client address from Step 2:
+
+[source,conf]
+----
+# TYPE     DATABASE       USER          ADDRESS          METHOD          OPTIONS
+hostssl    inventorydb    workshop_app  192.0.2.20/32    scram-sha-256   clientcert=verify-ca
+hostssl    inventorydb    workshop_ro   192.0.2.20/32    scram-sha-256   clientcert=verify-ca
+----
+
+The +hostssl+ keyword requires TLS. The +clientcert=verify-ca+ option requires a client certificate chaining to the CA in +ssl_ca_file+. SCRAM separately authenticates the named PostgreSQL role. PostgreSQL processes +pg_hba.conf+ from top to bottom and uses the first matching record, so place the lab rule before any broader rule that could match these connections.
+
+Validate the HBA syntax and restart PostgreSQL:
+
+[source,bash]
+----
+sudo -u postgres psql -d postgres -c "SELECT line_number, type, database, user_name, address, auth_method, options, error FROM pg_hba_file_rules WHERE error IS NOT NULL;"
+sudo systemctl restart postgresql.service
+sudo systemctl is-enabled postgresql.service
+sudo systemctl is-active postgresql.service
+sudo ss -lntp 'sport = :5432'
+sudo semanage port -l | grep -w 5432
+sudo journalctl -u postgresql.service --since "10 minutes ago" --no-pager
+----
+
+The HBA query should return zero rows with errors. After restart, +ss+ should show PostgreSQL listening on the configured database interface and TCP/5432, +systemctl+ should report the service enabled and active, and the +semanage+ output should show TCP/5432 assigned to +postgresql_port_t+. Confirm the firewall rule is still present in both runtime and permanent configuration:
+
+[source,bash]
+----
+ZONE="public"             # set to the active PostgreSQL interface zone
+SOURCE="192.0.2.20/32"    # set to the appclient01 source address
+RULE="rule family='ipv4' source address='$SOURCE' port port='5432' protocol='tcp' accept"
+
+sudo systemctl is-enabled firewalld
+sudo systemctl is-active firewalld
+sudo firewall-cmd --state
+sudo firewall-cmd --zone="$ZONE" --query-rich-rule="$RULE"
+sudo firewall-cmd --permanent --zone="$ZONE" --query-rich-rule="$RULE"
+----
+
+If PostgreSQL fails to restart or TCP/5432 is not listening, inspect the journal, restore the backup if needed, and correct the configuration. The SELinux check should show TCP/5432 assigned to +postgresql_port_t+; if it is missing or assigned elsewhere, stop and ask the instructor rather than changing SELinux policy. Do not remove unrelated controls.
+
+=== Step 7: Create narrowly scoped PostgreSQL roles and data
+
+On +pgdb01+, bootstrap the sample database using the local PostgreSQL administrator path approved for the lab. In this isolated exercise, use the PostgreSQL operating-system account to open a local administrative session:
+
+[source,bash]
+----
+sudo -u postgres psql
+----
+
+At the +psql+ prompt, create a non-login owner role, two login roles, the sample database, and a small table. Then set each login password interactively with +\password+; do not put passwords in SQL history or command arguments.
+
+[source,sql]
+----
+CREATE ROLE inventory_owner NOLOGIN;
+CREATE ROLE workshop_app LOGIN;
+CREATE ROLE workshop_ro LOGIN;
+\password workshop_app
+\password workshop_ro
+CREATE DATABASE inventorydb OWNER inventory_owner;
+\connect inventorydb
+CREATE SCHEMA app AUTHORIZATION inventory_owner;
+SET ROLE inventory_owner;
+CREATE TABLE app.assets (
+    asset_id integer PRIMARY KEY,
+    hostname text NOT NULL,
+    owner_team text NOT NULL
+);
+INSERT INTO app.assets VALUES (1, 'appclient01', 'workshop');
+RESET ROLE;
+GRANT CONNECT ON DATABASE inventorydb TO workshop_app, workshop_ro;
+GRANT USAGE ON SCHEMA app TO workshop_app, workshop_ro;
+GRANT SELECT, INSERT ON app.assets TO workshop_app;
+GRANT SELECT ON app.assets TO workshop_ro;
+\q
+----
+
+The application role can read and insert rows but cannot change schema objects or administer the database. The read-only role can query the table but cannot insert. These are PostgreSQL roles, not Linux accounts or IPA users.
+
+Verify the database roles and grants from the PostgreSQL administrative session:
+
+[source,bash]
+----
+sudo -u postgres psql -c '\du+'
+sudo -u postgres psql -d inventorydb -c '\dp app.assets'
+----
+
+=== Step 8: Request the application-client certificate
+
+Connect to +appclient01+ and create a private certificate directory for the lab user's PostgreSQL client. This example uses the named trainee account; a real application should use its dedicated operating-system service account and protect its credential accordingly.
+
+[source,bash]
+----
+sudo -i
+dnf install -y postgresql
+install -d -m 0700 -o jsmith.adm -g jsmith.adm /home/jsmith.adm/.postgresql
+ipa-getcert request \
+  -K postgres/appclient01.ipa-1001.example.com \
+  -D appclient01.ipa-1001.example.com \
+  -f /home/jsmith.adm/.postgresql/postgresql.crt \
+  -k /home/jsmith.adm/.postgresql/postgresql.key \
+  -C "chown jsmith.adm:jsmith.adm /home/jsmith.adm/.postgresql/postgresql.crt /home/jsmith.adm/.postgresql/postgresql.key && chmod 0600 /home/jsmith.adm/.postgresql/postgresql.key && restorecon -RF /home/jsmith.adm/.postgresql"
+ipa-getcert list
+openssl x509 -in /home/jsmith.adm/.postgresql/postgresql.crt -noout -subject -issuer -dates -ext subjectAltName -ext extendedKeyUsage
+exit
+----
+
+Confirm the client certificate SAN is +appclient01.ipa-1001.example.com+ and the key is readable only by the assigned user. The client certificate proves the TLS client's endpoint identity; the +workshop_app+ or +workshop_ro+ role is a separate database identity.
+
+=== Step 9: Connect from the application client
+
+On +appclient01+, sign in as the trainee account. First confirm the client can reach the PostgreSQL listener. This check verifies TCP service reachability only; it does not authenticate the database role or verify TLS identity:
+
+[source,bash]
+----
+pg_isready -h pgdb01.ipa-1001.example.com -p 5432
+----
+
+The expected result is that the server is accepting connections. If it is not, check PostgreSQL service state, the TCP/5432 listening socket, active firewalld zone and rule, and the intervening network firewall before troubleshooting credentials.
+
+Confirm the IPA CA is available and the client certificate files have the expected ownership and modes:
+
+[source,bash]
+----
+test -r /etc/ipa/ca.crt
+stat -c '%U:%G %a %n' "$HOME/.postgresql/postgresql.crt" "$HOME/.postgresql/postgresql.key"
+----
+
+Run +psql+ with TLS server-name verification and the client certificate. The database prompts for the PostgreSQL role's password:
+
+[source,bash]
+----
+PGSSLMODE=verify-full \
+PGSSLROOTCERT=/etc/ipa/ca.crt \
+PGSSLCERT="$HOME/.postgresql/postgresql.crt" \
+PGSSLKEY="$HOME/.postgresql/postgresql.key" \
+psql "host=pgdb01.ipa-1001.example.com port=5432 dbname=inventorydb user=workshop_app"
+----
+
+At the +psql+ prompt, verify the connection and test the permissions:
+
+[source,sql]
+----
+\conninfo
+SELECT current_user, current_database(), inet_client_addr();
+SELECT * FROM app.assets;
+INSERT INTO app.assets VALUES (2, 'training-host', 'workshop');
+\q
+----
+
+The connection should identify the expected host and report an SSL connection. The query and insert should succeed for +workshop_app+.
+
+Connect as the read-only role using the same client certificate and server checks:
+
+[source,bash]
+----
+PGSSLMODE=verify-full \
+PGSSLROOTCERT=/etc/ipa/ca.crt \
+PGSSLCERT="$HOME/.postgresql/postgresql.crt" \
+PGSSLKEY="$HOME/.postgresql/postgresql.key" \
+psql "host=pgdb01.ipa-1001.example.com port=5432 dbname=inventorydb user=workshop_ro"
+----
+
+The read-only role should be able to select rows. Attempt an insert and observe the authorization denial:
+
+[source,sql]
+----
+SELECT * FROM app.assets;
+INSERT INTO app.assets VALUES (3, 'denied-host', 'workshop');
+\q
+----
+
+Expected result: the +SELECT+ succeeds and the +INSERT+ fails with a permission error. This is a successful Zero Trust test: the identity authenticated, but the requested operation was not authorized.
+
+=== Step 10: Inspect and test the controls
+
+From the database host, inspect the active settings and connection rules:
+
+[source,bash]
+----
+sudo -u postgres psql -d postgres -c "SHOW ssl;"
+sudo -u postgres psql -d postgres -c "SHOW ssl_ca_file;"
+sudo -u postgres psql -d postgres -c "SHOW ssl_cert_file;"
+sudo -u postgres psql -d postgres -c "SELECT line_number, type, database, user_name, address, auth_method, options, error FROM pg_hba_file_rules ORDER BY line_number;"
+sudo systemctl is-enabled postgresql.service
+sudo systemctl is-active postgresql.service
+sudo ss -lntp 'sport = :5432'
+sudo firewall-cmd --state
+sudo firewall-cmd --get-active-zones
+sudo journalctl -u postgresql.service --since "30 minutes ago" --no-pager
+----
+
+While connected from the client, check the TLS session from +psql+:
+
+[source,sql]
+----
+SELECT ssl, version, cipher
+FROM pg_stat_ssl
+WHERE pid = pg_backend_pid();
+----
+
+Run these tests and record the outcome:
+
+[cols="1,2,2",options="header"]
+|===
+|Test |Action |Expected result
+
+|Approved client, valid certificate, application role
+|Connect with +workshop_app+ and query +app.assets+
+|TLS, client certificate validation, SCRAM authentication, and SELECT authorization succeed
+
+|Wrong database password
+|Use an intentionally incorrect password for +workshop_app+
+|Authentication fails; the session is not established
+
+|Read-only role attempts a write
+|Connect as +workshop_ro+ and attempt +INSERT+
+|Connection and authentication succeed; PostgreSQL denies the write
+
+|Client omits its certificate
+|From a separately approved test client without the lab certificate, attempt to connect from an allowed test source address
+|The +hostssl+ rule rejects the connection because the required trusted client certificate is missing
+
+|Client outside the allowed source address
+|From an instructor-approved host not listed in the firewall and +pg_hba.conf+ rule, attempt TCP/5432
+|Network policy or PostgreSQL HBA rejects the connection before database access
+
+|Wrong server name or untrusted server CA
+|Use an incorrect hostname or a test client without the IPA CA trust file
+|The client fails server certificate verification; do not set +sslmode=disable+ to bypass it
+|===
+
+Do not alter the production firewall or grant broad access to perform the negative tests. If the lab does not provide a second source host, discuss the missing-certificate test and inspect the applicable PostgreSQL log outcome instead of weakening the rule.
+
+=== Step 11: Verify IdM and PostgreSQL state separately
+
+Use the IPA CLI from the IPA server to confirm the IdM identities still exist:
+
+[source,bash]
+----
+kinit jsmith.adm
+ipa service-show postgres/pgdb01.ipa-1001.example.com --all
+ipa service-show postgres/appclient01.ipa-1001.example.com --all
+ipa host-show pgdb01.ipa-1001.example.com --all
+ipa host-show appclient01.ipa-1001.example.com --all
+----
+
+Use the IdM Web UI paths in Step 3 to review current host and service objects. Use +ipa-getcert list+ on each enrolled endpoint to review certificate requests and renewal tracking.
+
+Use PostgreSQL itself to verify database roles and privileges. These objects are not IdM users:
+
+[source,bash]
+----
+sudo -u postgres psql -c '\du+'
+sudo -u postgres psql -d inventorydb -c '\dp app.assets'
+sudo -u postgres psql -d postgres -c "SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules ORDER BY line_number;"
+----
+
+The IPA UI does not display PostgreSQL grants, and a PostgreSQL role listing does not prove that the account has a valid Kerberos ticket or a permitted network path. Check each control at the system that enforces it.
+
+== Optional extension: Kerberos/GSSAPI for a named administrator
+
+This extension shows human authentication through the IPA Kerberos realm. It is separate from the service certificate and database role design in the core lab. Complete it only if the instructor has approved the keytab and PostgreSQL authentication configuration.
+
+=== Create a PostgreSQL service keytab
+
+The server's Kerberos service principal is +postgres/pgdb01.ipa-1001.example.com@IPA-1001.EXAMPLE.COM+. Confirm the service exists in IdM. On +pgdb01+, obtain a keytab to a protected path using the site's approved IPA administrator process:
+
+[source,bash]
+----
+sudo -i
+ipa-getkeytab \
+  -s rh9idm01.ipa-1001.example.com \
+  -p postgres/pgdb01.ipa-1001.example.com \
+  -k /var/lib/pgsql/data/postgres.keytab
+chown postgres:postgres /var/lib/pgsql/data/postgres.keytab
+chmod 0600 /var/lib/pgsql/data/postgres.keytab
+restorecon -F /var/lib/pgsql/data/postgres.keytab
+----
+
+Treat the keytab like a password. Do not copy it to the client, commit it, or overwrite it casually: regenerating service keys can invalidate existing keytabs. Configure +krb_server_keyfile+ in +postgresql.conf+ to point to this keytab, then restart PostgreSQL.
+
+=== Map the named IPA principal to a PostgreSQL role
+
+In +pg_ident.conf+, add an explicit principal-to-role map. Replace the principal and role with the assigned lab values:
+
+[source,conf]
+----
+# MAPNAME   SYSTEM-USERNAME                         PG-USERNAME
+ipa_admins  jsmith.adm@IPA-1001.EXAMPLE.COM          jsmith.adm
+----
+
+In +pg_hba.conf+, add a narrow rule for the human administrator before broader matching rules:
+
+[source,conf]
+----
+hostssl inventorydb jsmith.adm 192.0.2.20/32 gss map=ipa_admins krb_realm=IPA-1001.EXAMPLE.COM clientcert=verify-ca
+----
+
+Create the PostgreSQL role +jsmith.adm+ if it does not already exist. Grant only the approved database access, for example read-only access to the sample table. Validate the files, reload or restart PostgreSQL, and inspect logs before testing.
+
+On +appclient01+, obtain the named trainee's Kerberos ticket and connect using the matching database role:
+
+[source,bash]
+----
+kinit jsmith.adm
+klist
+PGSSLMODE=verify-full \
+PGSSLROOTCERT=/etc/ipa/ca.crt \
+PGSSLCERT="$HOME/.postgresql/postgresql.crt" \
+PGSSLKEY="$HOME/.postgresql/postgresql.key" \
+psql "host=pgdb01.ipa-1001.example.com port=5432 dbname=inventorydb user=jsmith.adm"
+----
+
+This connection requires a trusted client certificate, a valid Kerberos ticket accepted by the PostgreSQL service, an explicit principal mapping, and PostgreSQL grants for the mapped role. IPA group membership does not automatically create PostgreSQL role membership; any group-to-role lifecycle must be deliberately designed and governed.
+
+== Troubleshooting guide
+
+[cols="1,2,2",options="header"]
+|===
+|Symptom |Check |Likely layer
+
+|Cannot resolve the database name
+|+getent ahostsv4 pgdb01.ipa-1001.example.com+ and IPA DNS records
+|DNS / host identity
+
+|Connection times out
+|Network route, database listen address, firewalld rule, and TCP/5432 reachability
+|Network policy / service availability
+
+|TLS reports unknown CA or name mismatch
+|Server certificate issuer and SAN, client +sslrootcert+, and exact connection FQDN
+|Server authentication
+
+|Server requests a client certificate
+|Client certificate chain, key path, file owner/mode, and database +ssl_ca_file+
+|Client endpoint authentication
+
+|Password authentication fails
+|Requested PostgreSQL role, SCRAM password, and first matching +pg_hba.conf+ line
+|Database role authentication
+
+|Connection succeeds but query is denied
+|Database CONNECT privilege, schema USAGE, and table grants
+|Database authorization
+
+|PostgreSQL does not start after an edit
+|+journalctl -u postgresql.service+ and +pg_hba_file_rules.error+
+|Configuration / service state
+|===
+
+Do not resolve an error by changing the authentication method to +trust+, disabling TLS verification, issuing a shared private key, or granting superuser rights. Identify the denying layer, verify the intended identity and rule, and correct only the approved lab configuration.
+
+== Debrief
+
+Discuss these questions with the instructor:
+
+. Which identities were checked by the certificate, the SCRAM password, and the database role?
+. Why did IPA enrollment not grant +workshop_app+ access to +inventorydb+?
+. Which controls rejected the unapproved client: network firewall, +pg_hba.conf+, TLS validation, authentication, or SQL grants?
+. Why is a successful login not the same as permission to read or modify every table?
+. What additional design is required to manage PostgreSQL role membership from IPA groups?
+. How would the design change for a production application that needs secret rotation, connection pooling, database auditing, and high availability?
+
+== Reference material
+
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_using_database_servers/using-postgresql_configuring-and-using-database-servers[Red Hat Enterprise Linux 9: Configuring and using database servers] — installation, TLS, roles, configuration, and RHEL 9 PostgreSQL streams.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_firewalls_and_packet_filters/using-and-configuring-firewalld_firewall-packet-filters[Red Hat Enterprise Linux 9: Using and configuring firewalld] — checking active zones and applying firewall rules.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/configuring_and_using_database_servers/index#proc-configuring-postgresql-with-a-tls-certificate-issued-from-idm-by-using-the-postgresql-rhel-system-role[Red Hat Enterprise Linux 9: Configuring PostgreSQL with an IdM-issued TLS certificate] — IdM certificate and certmonger integration through the PostgreSQL RHEL system role.
+* https://www.postgresql.org/docs/17/gssapi-auth.html[PostgreSQL: GSSAPI authentication] — Kerberos service principals and mapping client principals to PostgreSQL roles.
+* https://www.postgresql.org/docs/18/auth-pg-hba-conf.html[PostgreSQL: The pg_hba.conf file] — ordered connection rules, client certificate requirements, and CONNECT privileges.
+* https://www.postgresql.org/docs/18/libpq-ssl.html[PostgreSQL: SSL support in libpq] — client TLS verification and client certificate configuration.
+* link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice: Secure RHEL 9 rsyslog log forwarding] — companion workshop introducing host-to-host mTLS with IdM-issued certificates.
+
+== Instructor setup checklist
+
+Before using this draft in class, the instructor should:
+
+* Confirm the RHEL 9 minor release and PostgreSQL stream available in the classroom repositories.
+* Verify the IPA CA profile issues the requested DNS SANs and TLS usages, and that certmonger enrollment works from both enrolled hosts.
+* Confirm the PostgreSQL GSSAPI build and keytab procedures if using the optional extension.
+* Replace sample network addresses with the lab's assigned client and database addresses.
+* Confirm the SSH/HBAC, firewall, certificate, and PostgreSQL role permissions match the approved lab design.
+* Decide which negative tests can safely be performed from an additional host in the isolated lab.
+

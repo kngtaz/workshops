@@ -7,3 +7,4 @@ Additional workshops will be created over time. Additional code will be added to
 == Workshops
 
 * link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice: Secure RHEL 9 rsyslog log forwarding] (Last updated: 2026-12-18)
+* link:Zero_Trust_ICAM_PostgreSQL_RHEL9_Workshop.adoc[Zero Trust ICAM for PostgreSQL on RHEL 9] (Last updated: 2026-12-18)

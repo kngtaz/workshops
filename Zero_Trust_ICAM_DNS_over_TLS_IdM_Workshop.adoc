@@ -1,0 +1,443 @@
+= Zero Trust ICAM in Practice: DNS over TLS with IdM
+:doctype: book
+:toc: left
+:toclevels: 3
+:sectnums:
+:source-highlighter: rouge
+:revnumber: 0.1-draft
+:revdate: 2026-12-18
+
+Encrypt DNS queries from RHEL hosts to a dedicated IdM/FreeIPA server with DNS over TLS
+
+[.lead]
+A hands-on workshop for Linux, Identity Management, network, and security administrators. Configure an individual student's IdM DNS server and realm, then configure RHEL clients to use that server over DNS over TLS (DoT).
+
+[WARNING]
+====
+== TECHNOLOGY PREVIEW — NOT READY FOR STUDENTS
+
+This workshop is still in development. Do not assign it to students or use it as an operational implementation guide.
+
+Red Hat documents DNS over TLS for IdM as a *Technology Preview in both RHEL 9 and RHEL 10*. Technology Preview features are not covered by Red Hat production SLAs and may be incomplete. The lab must remain isolated until the workshop is reviewed, the commands are verified against the exact RHEL/IdM minor release, and the supportability and authorization risks are accepted.
+
+This status is a prominent workshop requirement, not a footnote. Do not treat inclusion in this repository as production approval.
+====
+
+== Workshop purpose
+
+This workshop connects resolver configuration, TLS certificates, DNS policy, and firewalls to Zero Trust Identity, Credential, and Access Management (ICAM). The student will configure an IdM/FreeIPA DNS service to accept encrypted DNS queries from their own RHEL clients, validate the resolver identity, and restrict DNS paths to approved resolvers.
+
+The student will also resolve a Satellite FQDN and demonstrate that DNS resolution does not authorize access to Satellite. The application connection remains subject to separate network and application access policies.
+
+[IMPORTANT]
+====
+*Each student requires a dedicated IdM/FreeIPA server and a student-specific Kerberos realm.* This is an explicit lab prerequisite. Students must not share an IdM server, DNS service, CA, or realm for this workshop. The instance must be isolated and disposable or recoverable.
+====
+
+== Student-specific lab architecture
+
+Each student operates a separate IdM server, its integrated DNS service, CA, and Kerberos realm. Example values for student 01 follow; replace them with the assigned values and approved lab domain.
+
+[cols="1,2,2,3",options="header"]
+|===
+|Role |Example hostname |DNS domain / realm |Responsibility
+
+|Dedicated IdM server and DNS resolver
+|+ipa01.student01.lab.example.com+
+|DNS zone +student01.lab.example.com+; realm +STUDENT01.LAB.EXAMPLE.COM+
+|The student's own IdM deployment, authoritative for the student lab zone and configured for DoT in the isolated lab
+
+|RHEL application host
+|+app01.student01.lab.example.com+
+|Student 01 zone and realm
+|IdM client; resolves application and Satellite names using the student's approved DoT resolver
+
+|RHEL test client
+|+client01.student01.lab.example.com+
+|Student 01 zone and realm
+|Second IdM client for positive, negative, and policy tests
+
+|Satellite service
+|+satellite.corp.example.com+ (example)
+|Enterprise or lab DNS zone
+|Application endpoint whose DNS record may be resolved; access is separately authorized
+
+|Parent or enterprise DNS
+|+ns1.lab.example.com+ (example)
+|Parent zone +lab.example.com+ or enterprise zones
+|Optional parent authority that can delegate the student's child zone or provide a conditional forward
+|===
+
+[NOTE]
+====
+The example uses a child DNS zone beneath +lab.example.com+ and a matching realm name, but DNS domain and Kerberos realm are separate values. Confirm the assigned domain and realm with the instructor. The student realm must be unique and must not be a shared classroom realm.
+====
+
+=== DNS visibility, delegation, and trust
+
+An IdM DNS server being the primary or authoritative DNS server for a zone does *not* automatically restrict DNS queries to hosts enrolled in its realm. DNS is a separate protocol; ordinary DNS queries do not perform Kerberos realm authentication. A resolver can query an authoritative DNS server if it can reach the server and the server's DNS and firewall policy permit the request.
+
+Visibility depends on the DNS topology:
+
+* If the student's IdM server hosts a private child zone and is reachable only from that student's lab network, only clients with a route and permitted DNS path can query it.
+* To let resolvers outside the student's realm find records in the child zone, the parent DNS service must know where that child zone is served. Use standard DNS delegation with NS records in the parent zone, or configure an explicit conditional forward on the upstream resolver. The child IdM DNS service must be reachable from those resolvers.
+* A DNS delegation or conditional forward is *not* an IPA/Active Directory trust and does not grant users or hosts access to the child realm. It only directs DNS queries.
+* If the student zone is deliberately private and no parent delegation/forward exists, outside resolvers generally will not discover it. This is usually the desired isolation for a per-student lab.
+* Do not expose the student's IdM DNS service to the public Internet merely to make the zone resolvable. Prefer a private lab parent zone, controlled conditional forwarding, and explicit network ACLs. If public authoritative service is a real requirement, design it as a separate security-reviewed DNS service.
+* DNSSEC is separate from DoT. A DNSSEC chain of trust uses DNSSEC keys and parent DS records; it is not an IPA realm trust. Red Hat's IdM DNSSEC support also has its own Technology Preview/support considerations.
+
+Red Hat documents that IdM DNS can answer authoritatively for its own zones and forward queries for zones for which it is not authoritative. An authoritative negative response for a name in its own zone is not automatically repaired by forwarding that name elsewhere. Plan zone boundaries and forwarding before the lab.
+
+[cols="1,2,2",options="header"]
+|===
+|Question |Answer |What must be configured
+
+|Can another realm query records in this zone?
+|Yes, DNS queries do not require realm membership by default.
+|Network reachability, DNS listener policy, and resolver behavior must allow it.
+
+|Can an outside recursive resolver find a private child zone?
+|Not automatically.
+|Parent-zone NS delegation or an explicit conditional forward, plus a reachable child DNS endpoint.
+
+|Is DNS delegation a realm trust?
+|No.
+|A DNS delegation only points DNS resolution toward another authoritative zone.
+
+|Does DoT permit Satellite access?
+|No.
+|Satellite access needs its own network and application authorization decisions.
+|===
+
+== Zero Trust and ICAM mapping
+
+[cols="1,2,2,2",options="header"]
+|===
+|ICAM capability |How it applies |Enforcement or source |Lab evidence
+
+|Identity management
+|Represents the IdM DNS resolver and enrolled Linux systems as non-person entities (NPEs) and managed hosts.
+|IdM host/service records, inventory, and assigned ownership
+|Student can identify their own IdM server, client host identities, zone, and realm.
+
+|Credential management / PKI
+|The resolver's TLS certificate and private key are the resolver service credential. The client trusts the approved issuing CA and validates the resolver identity.
+|IdM CA or approved external CA; certificate and key lifecycle controls
+|Certificate chain, DNS SAN/name, validity, trust anchor, key permissions, and renewal ownership are recorded.
+
+|Authentication
+|DoT TLS server authentication allows a client to validate the DNS server endpoint and protect the channel.
+|Client resolver verifies the resolver certificate and expected identity
+|Trusted resolver succeeds; an untrusted or mismatched resolver certificate fails.
+
+|Authorization / access management
+|Network and resolver policy constrain which clients can query DNS. This is not the same as per-user authentication, nor authorization to use DNS answers' targets.
+|Resolver ACLs, host/network firewall, enclave policy, then separate application PEP
+|Approved DNS client succeeds; prohibited DNS path fails; Satellite access is evaluated independently.
+
+|Audit and governance
+|DNS queries, configuration changes, certificate lifecycle, and exceptions contribute to monitoring and accountability.
+|IdM DNS logs, client logs, change records, and security monitoring
+|Evidence is retained under the applicable logging, privacy, and retention policies.
+|===
+
+[IMPORTANT]
+====
+Standard DoT usually authenticates the *resolver to the client*. It does not automatically authenticate the human user behind each DNS query, and it does not make the DNS query an application authorization request. Do not describe DoT as mutual TLS or user-level ICAM unless a separately implemented mechanism supplies those properties.
+====
+
+=== Zero Trust flow
+
+. The RHEL client submits a DNS lookup to its configured resolver.
+. The client establishes TLS to the approved IdM DNS server, normally on TCP/853, and validates its certificate.
+. IdM DNS applies its zone/recursion policy and returns an answer or denial.
+. The RHEL client separately attempts a connection to the named service.
+. Network and application policy evaluate that connection using the controls applicable to that resource.
+
+Resolving +satellite.corp.example.com+ provides an address. It does not authorize the host, user, or application to connect to Satellite.
+
+== Learning objectives
+
+By the end of the workshop, participants should be able to:
+
+* Explain the difference between DNS authority, DNS delegation, conditional forwarding, and IPA realm trust.
+* Configure a dedicated student IdM DNS server and unique realm in an isolated lab.
+* Describe how DoT protects DNS queries and responses in transit and what it does not protect.
+* Map resolver NPE identity, certificate credentials, authentication, authorization boundaries, and audit evidence to ICAM.
+* Configure a RHEL client to trust and use an IdM DoT resolver.
+* Enforce resolver and network policy without leaving arbitrary cleartext or external DNS bypass paths.
+* Verify student-zone visibility from inside and outside the realm according to the lab's delegation design.
+* Separate name resolution from authorization to access Satellite or another application.
+* Explain the Technology Preview status for RHEL 9 and RHEL 10 and identify the production readiness gate.
+
+== Suggested four-hour agenda
+
+[cols="1,2,3",options="header"]
+|===
+|Time |Topic |Participant activity
+
+|0:00–0:25
+|Zero Trust and ICAM
+|Map DNS resolver, client NPEs, credentials, authentication, and policy enforcement
+
+|0:25–0:55
+|DNS authority and realm boundaries
+|Trace a student-zone query; distinguish child-zone delegation from IPA trust
+
+|0:55–1:25
+|Technology Preview and readiness
+|Review release status, lab isolation, support implications, risk owner, and rollback
+
+|1:25–1:35
+|Break
+|
+
+|1:35–2:15
+|Dedicated IdM server and zone
+|Inspect student realm, zone authority, records, resolver ACLs, and certificate state
+
+|2:15–2:55
+|Enable DoT on IdM
+|Configure lab IdM DoT, firewall, and any required upstream DoT forwarders
+
+|2:55–3:25
+|Configure RHEL clients
+|Install/configure DoT-capable resolver, trust certificate, and validate queries
+
+|3:25–3:45
+|DNS delegation and negative tests
+|Test own realm, delegated child zone or no-delegation case, and blocked bypass
+
+|3:45–4:00
+|Debrief and production gate
+|Present ICAM evidence, limitations, and unresolved implementation decisions
+|===
+
+== Hands-on lab
+
+=== Prerequisites
+
+* A dedicated, isolated IdM/FreeIPA server for each student, with integrated DNS and an individual realm. The instructor must not substitute one shared IPA server for this workshop.
+* Two RHEL clients assigned to that student's DNS domain and realm.
+* A prepared DNS zone, host records, reverse records where required, reliable time, and functioning IdM CA.
+* A documented parent-zone plan: either private/no outside delegation, parent DNS delegation, or approved conditional forwarding.
+* A preconfigured path for package access and an approved upstream resolver if external name resolution is required.
+* An explicit note that DoT for IdM is Technology Preview in RHEL 9 and RHEL 10. Use an isolated lab only.
+* A tested console or management recovery path before changing resolver and firewall configuration.
+
+=== Establish baseline
+
+On the IdM server, confirm the DNS role and zone. On each client, record current resolver settings and confirm a baseline lookup before making changes.
+
+[source,bash]
+----
+ipa server-role-find --role 'DNS server'
+ipa dnszone-find
+ipa dnsforwardzone-find
+hostname -f
+nmcli device show
+cat /etc/resolv.conf
+getent ahosts satellite.corp.example.com
+----
+
+Record the existing firewall rules, resolver path, package versions, time source, certificate issuer, and how the client can recover if DNS resolution fails.
+
+=== Configure the IdM DoT service
+
+Use the procedure for the exact installed RHEL/IdM minor release. Red Hat documents installing +ipa-server-encrypted-dns+ and configuring the integrated DNS service with +ipa-dns-install+. The package may require a newer +bind-utils+ package; review package changes and follow the release-specific instructions.
+
+[source,bash]
+----
+dnf install ipa-server-encrypted-dns
+
+ipa-dns-install \\
+  --dns-over-tls \\
+  --dot-forwarder "<UPSTREAM_IP>#<UPSTREAM_DNS_NAME>" \\
+  --dns-policy relaxed -U
+----
+
+In this isolated lab, start with the documented +relaxed+ policy while clients are being configured; it allows DoT and unencrypted queries. After all intended clients and replicas are prepared, test +enforced+ policy in the lab, which requires encrypted DNS and rejects ordinary cleartext DNS. Do not turn on enforced mode before verifying bootstrap, failover, and recovery.
+
+If no upstream encrypted forwarder is needed, omit the forwarder option only after verifying the correct command syntax for the installed release and confirming how external names are resolved. The option above configures IdM's upstream DoT forwarding path; clients still use the IdM resolver for zones it serves.
+
+Open the IdM firewall service for DoT in the student lab and persist only after confirming source scope:
+
+[source,bash]
+----
+firewall-cmd --add-service=dns-over-tls
+firewall-cmd --permanent --add-service=dns-over-tls
+firewall-cmd --reload
+firewall-cmd --list-services
+----
+
+At the network boundary, permit TCP/853 from the student's client subnets to the student's IdM resolver only. Preserve other required IdM service flows. Do not globally expose the student's DNS service.
+
+=== Prepare a RHEL DoT client
+
+Follow the release-specific Red Hat IdM client procedure. The documented workflow uses the encrypted-DNS client package, +dnsconfd+, a trusted copy of the IdM DoT public certificate, and NetworkManager resolver configuration. Never copy the DNS server's private key to a client.
+
+[source,bash]
+----
+dnf install ipa-client-encrypted-dns dnsconfd
+
+# Transfer the public DoT certificate through an approved channel.
+install -m 0644 bind_dot.crt \\
+  /etc/pki/ca-trust/source/anchors/ipa-dot.crt
+update-ca-trust extract
+
+dnsconfd config install
+systemctl enable --now dnsconfd
+nmcli g reload
+----
+
+Configure the active NetworkManager connection/device to use the DoT URI and resolver identity documented for the deployed RHEL release. Make the setting persistent in the correct connection profile and prevent unintended DHCP DNS fallback when policy requires exclusive resolution.
+
+[source,bash]
+----
+nmcli device modify <DEVICE> ipv4.dns \\
+  'dns+tls://<IDM_DNS_IP>#<IDM_DNS_FQDN>'
+----
+
+For new IdM client enrollment, Red Hat documents the +ipa-client-install --dns-over-tls+ option. Existing clients should use the documented resolver setup for their release rather than being blindly re-enrolled.
+
+[source,bash]
+----
+ipa-client-install --domain <STUDENT_DNS_DOMAIN> \\
+  --dns-over-tls -p <STUDENT_ADMIN> -U
+----
+
+Avoid placing passwords on command lines or in shell history. Use the lab's approved secret handling and student-scoped IdM account.
+
+=== Validate encrypted DNS
+
+Verify resolver configuration, client status, and names in the student zone and any explicitly allowed outside zone.
+
+[source,bash]
+----
+dnsconfd status
+getent ahosts ipa01.student01.lab.example.com
+getent ahosts app01.student01.lab.example.com
+getent ahosts satellite.corp.example.com
+journalctl -u dnsconfd --since "15 minutes ago" --no-pager
+----
+
+A normal +dig+ query generally tests DNS on port 53; it does not prove that DoT was used. Use DoT-aware diagnostics available in the target release, inspect +dnsconfd+ status/logs, and inspect IdM DNS logs to verify the configured encrypted path. A packet capture on the client network should show a TLS flow to the IdM resolver on TCP/853, not readable DNS question payloads.
+
+=== Test the DNS visibility design
+
+Run a lookup from an enrolled client in the student's realm. Then run the corresponding query from an outside test resolver/network that is permitted by the chosen topology.
+
+* *Private isolated zone, no delegation:* outside resolvers should not discover the student zone. The student client can resolve it by querying its own IdM DNS server.
+* *Parent-zone delegation:* the parent zone contains child-zone NS records pointing to the student's authoritative IdM DNS endpoint. The parent/resolvers must be able to reach that endpoint. For a private lab, delegation should remain within private DNS.
+* *Conditional forwarding:* the upstream resolver explicitly forwards the student suffix to the student's IdM DNS server. Verify this path and its ACLs; it is a configured DNS route, not a realm trust.
+
+If DNSSEC is required, separately plan signed-zone validation and DS/key chain publication in the parent. Do not confuse that DNSSEC chain with the TLS certificate trust used by DoT or with Kerberos trust between identity realms.
+
+=== Enforce and test DNS egress policy
+
+After clients are configured and recovery is verified, test the lab's encrypted-only configuration. Permit TCP/853 from approved clients to the student's IdM resolver. Block direct client access to unauthorized DNS services and cleartext DNS over TCP/UDP 53 where the policy requires it. Account for approved DHCP, boot, VPN, and provisioning flows before enforcement.
+
+. Approved client can resolve the student's internal host records over DoT.
+. Approved client can resolve an outside domain only through the approved IdM forwarding path.
+. A client cannot bypass policy by querying an unauthorized public resolver.
+. A client rejects an untrusted or wrong-name resolver certificate.
+. A DNS answer for Satellite does not bypass the separate Satellite HTTPS/application authorization check.
+
+=== Test Satellite separately
+
+[source,bash]
+----
+getent ahosts satellite.corp.example.com
+curl -Iv https://satellite.corp.example.com/
+----
+
+A lookup can succeed while the HTTPS connection is denied. Verify Satellite network policy, its certificate, its authentication and authorization configuration, and the host's role independently.
+
+== Troubleshooting guide
+
+[cols="1,2,2",options="header"]
+|===
+|Symptom |Likely cause |Check
+
+|DoT lookup times out
+|TCP/853 path blocked, service not listening, or resolver address incorrect
+|Client route, network and host firewalls, IdM DNS service, listener and replica status
+
+|TLS certificate validation fails
+|Missing CA, expired certificate, or resolver name does not match certificate SAN
+|Trust store, certificate chain and validity, DNS name in DoT URI
+
+|Internal student host returns NXDOMAIN
+|Wrong zone/record, query sent to another resolver, or client suffix misconfigured
+|IdM zone and record, active NetworkManager profile, client resolver status
+
+|Outside host cannot resolve student zone
+|Expected when zone is private and not delegated/forwarded; otherwise parent delegation, forwarder, reachability, or ACL is missing
+|Parent NS records, conditional forwarding, authoritative answers, routing and DNS ACLs
+
+|An outside client gets an answer but cannot connect to the host
+|DNS visibility exists; the network or application path is separately blocked
+|Route, firewall, resource policy, service state, and application authentication
+
+|Satellite resolves but HTTPS fails
+|DNS worked; application TLS, network, or authorization policy failed
+|Satellite certificate, TCP/443 reachability, authentication and access policy
+|===
+
+Do not resolve failures by disabling TLS identity validation, opening DNS broadly, or allowing arbitrary external resolvers. Diagnose which layer made the decision: DNS authority, DNS forwarding/delegation, TLS trust, resolver ACL, firewall, or application authorization.
+
+== Operations and production readiness
+
+* *Technology Preview gate:* record RHEL and IdM minor versions, release-note status, lack of production SLA support, risk owner, operational impact, authorization boundaries, and the explicit decision to keep the configuration in a lab or accept the risk.
+* *Dedicated lab lifecycle:* define how each student's IdM server, realm, DNS zone, and CA are provisioned, backed up, isolated, reset, and decommissioned. Prevent cross-student DNS, LDAP, Kerberos, and CA access.
+* *Certificate lifecycle:* monitor DoT certificate expiration; test renewal and trust distribution; protect private keys; document revocation and recovery.
+* *Availability:* use approved replicas/resolvers as needed, test failover and outages, and preserve a console or management recovery path.
+* *Resolver policy:* scope queries to student client networks, use explicit forwarders, control fallback, and monitor DNS egress.
+* *DNS visibility:* document whether student zones are private, delegated, or conditionally forwarded. Any parent-zone changes require approval by its DNS owner.
+* *Audit and privacy:* DNS telemetry can reveal user and workload behavior. Apply the organization's access, retention, and classification requirements.
+* *Application policy:* maintain separate Satellite and service access controls. DNS is not an application authorization mechanism.
+* *Baseline and authorization:* validate separately against applicable STIGs and system authorization. Technology Preview status does not imply STIG or mission approval.
+* *Exit plan:* document how to restore the approved resolver configuration and ordinary DNS behavior if DoT fails or its implementation changes.
+
+== Knowledge check
+
+. Does an external DNS resolver need to join the student's IPA realm to query a record?
+. What parent-zone data lets a recursive resolver discover an authoritative child zone?
+. Is DNS delegation a Kerberos/IPA trust? What does it grant?
+. Which ICAM capability does the IdM DoT certificate support?
+. Does standard DoT authenticate the human user for each DNS query?
+. If Satellite resolves but its HTTPS connection is denied, which policy should be investigated?
+. Why is this workshop not ready for students or production yet?
+
+[.answer]
+.Instructor answer guide
+====
+. No. DNS queries do not inherently require IPA realm membership; network and DNS policies must permit the query.
+. NS records in the parent zone delegating the child zone, with reachable authoritative servers and necessary glue where applicable; alternatively, a resolver can use an explicit conditional forward.
+. No. Delegation directs DNS queries and grants no identity or application access.
+. Resolver NPE credential management and TLS server authentication, along with protection of DNS data in transit.
+. No. Standard DoT normally authenticates the resolver to the client; it is not automatically user-authenticated DNS.
+. The network and application authorization path to Satellite.
+. It is still in development, DoT in IdM is Technology Preview in RHEL 9 and RHEL 10, the exact version commands and security controls need validation, and the student-specific isolated provisioning/operations must be reviewed.
+====
+
+== Instructor debrief
+
+Ask the student to explain: “My RHEL host validates the identity of its dedicated IdM resolver and sends DNS over TLS. My IdM server answers for its own zone. If another resolver needs that zone, the DNS owner must configure delegation or conditional forwarding and a reachable path; no IPA realm trust is implied. Resolving a Satellite name does not authorize a Satellite connection.”
+
+Before removing the in-development flag, the owner should review the exact RHEL 9 and RHEL 10 minor release procedures, Technology Preview risk, student-by-student IdM deployment automation, resolver failover/recovery, DNS parent/delegation model, policy enforcement, STIG/authorization alignment, and instructor validation results.
+
+== References
+
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/installing_identity_management/index[Red Hat Enterprise Linux 9: Installing Identity Management], Chapter 30, “Securing DNS with DoT in IdM.”
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/epub/considerations_in_adopting_rhel_9/assembly_security_considerations-in-adopting-rhel-9[RHEL 9 considerations: Security considerations], DoT Technology Preview notice.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/10.1_release_notes/technology-preview-features[RHEL 10.1 Release Notes: Technology Preview features].
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/installing_identity_management/securing-dns-with-dot-in-idm[RHEL 10: Securing DNS with DoT in IdM].
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/working_with_dns_in_identity_management/managing-dns-forwarding-in-idm[Red Hat Enterprise Linux 9: Managing DNS forwarding in IdM].
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/working_with_dns_in_identity_management/managing-dns-forwarding-in-idm[Red Hat Enterprise Linux 10: Managing DNS forwarding in IdM].
+* https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-81r3.pdf[NIST SP 800-81r3, Secure Domain Name System (DNS) Deployment Guide].
+* https://csrc.nist.gov/pubs/sp/800/207/final[NIST SP 800-207, Zero Trust Architecture].
+* https://dodcio.defense.gov/Portals/0/Documents/Cyber/ICAM_Strategy.pdf[DoD Identity, Credential, and Access Management Strategy].
+
+[.small]
+Workshop material for instructional use. Apply the system authorization, DISA STIG, DoD/Component ICAM, PKI, DNS, and data-handling requirements governing the actual environment. Draft 0.1 · 18 December 2026.

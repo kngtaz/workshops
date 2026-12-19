@@ -8,6 +8,11 @@ Additional workshops will be created over time. Additional code will be added to
 
 The workshops use one shared IPA deployment (`idm01.ipa.example.com`, primary DNS domain `ipa.example.com`, Kerberos realm `IPA.EXAMPLE.COM`). Each student is assigned a DNS subdomain such as `student01.ipa.example.com`; replace the student ID in hostnames with the assigned value.
 
+[WARNING]
+====
+*The Apache HTTPD IdM / SSO workshop is IN DEVELOPMENT and NOT READY FOR STUDENTS.* Part 2 uses an Apache OIDC module whose support and packaging must be reviewed for the target environment. Do not use the draft as a production implementation guide.
+====
+
 * link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice: Secure RHEL 9 rsyslog log forwarding] (Last updated: 2026-12-18)
 +
 Configure secure RHEL 9 log forwarding with rsyslog and IPA-issued certificates. Practice mTLS, peer identity restrictions, firewall and service checks, and log-delivery verification.
@@ -15,6 +20,10 @@ Configure secure RHEL 9 log forwarding with rsyslog and IPA-issued certificates.
 * link:Zero_Trust_ICAM_PostgreSQL_RHEL9_Workshop.adoc[Zero Trust ICAM for PostgreSQL on RHEL 9] (Last updated: 2026-12-18)
 +
 Apply Zero Trust ICAM to an external PostgreSQL service. Configure TLS and client-certificate checks, authenticate database users, and use PostgreSQL roles and grants to enforce least privilege.
+
+* *IN DEVELOPMENT — NOT READY FOR STUDENTS:* link:Zero_Trust_ICAM_HTTPD_IdM_RH_SSO_Workshop.adoc[Zero Trust ICAM in Practice: IdM Logins and SSO for Apache HTTP Server] (Draft: 0.1)
++
+Two-part lab: prompt users for IdM credentials on an HTTPS-protected HTTPD site, then replace direct login with OIDC single sign-on through Red Hat SSO / Red Hat build of Keycloak. The website certificate SAN uses a DNS alias different from the HTTPD hostname.
 
 * link:Domain_Wide_mTLS_Log_Forwarding_Addendum.adoc[Addendum: Domain-Wide mTLS Log Forwarding] (Last updated: 2026-12-18)
 +

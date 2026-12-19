@@ -35,7 +35,7 @@ This workshop assumes foundational Zero Trust knowledge and basic RHEL command-l
 * The three RHEL 9 systems are provisioned, hardened to the RHEL 9 DISA STIG, and enrolled in the shared IPA realm.
 * An IPA internal CA is available and certificate enrollment works on enrolled clients.
 * The PostgreSQL host is either a clean lab host or has an instructor-approved PostgreSQL instance with no production data.
-* The trainee has an authorized SSH credential and the assigned named IPA administrator account.
+* The trainee has an authorized SSH credential and the assigned named IPA account with its scoped student role.
 * The instructor has selected a PostgreSQL stream available from the lab's RHEL 9 repositories. These instructions use PostgreSQL 16; do not switch a populated database cluster to another stream during class.
 
 [IMPORTANT]

@@ -283,7 +283,7 @@ Confirm forward DNS for both logging hosts resolves to the intended addresses. C
 
 === Step 2: Create IdM service identities
 
-As an IPA administrator, register service principals for the rsyslog endpoints. This makes certificate requests explicitly associated with the respective host service identity.
+After +kinit jsmith.adm+, register service principals for the rsyslog endpoints. The student's scoped role permits service entries only for the assigned DNS subdomain. This associates each certificate request with the respective host service identity.
 
 [source,bash]
 ----
@@ -308,7 +308,7 @@ ipa service-show syslog/logsender01.student01.ipa.example.com --all
 ipa service-show syslog/loglistener01.student01.ipa.example.com --all
 ----
 
-Confirm the student user is listed in +student01-users+ and has the +student01-workshop-admin+ role, both host entries show the expected FQDNs, and each service principal is present. If a service principal already existed, compare its current state with the intended state rather than trying to add it again.
+Confirm +jsmith.adm+ is listed in +student01-users+ and has the +student01-workshop-admin+ role, both host entries show the expected FQDNs, and each service principal is present. If a service principal already existed, compare its current state with the intended state rather than trying to add it again.
 
 ==== Verify the same objects in the IdM Web UI
 

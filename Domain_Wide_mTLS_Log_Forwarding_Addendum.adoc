@@ -377,7 +377,7 @@ ssh jsmith.adm@logsender02.student01.ipa.example.com 'logger -p user.notice -t w
 sudo grep -F "ZT-ICAM rule-3 test" /var/log/messages
 ----
 
-This test demonstrates receipt from IPA-CA-trusted clients, but it does not demonstrate that clients are restricted to the student's DNS domain. If the instructor provides an authorized test host with a valid certificate from the same trusted CA and a DNS name outside +student01.ipa.example.com+, this policy should accept it while Test 2 should reject it. Do not create or use an out-of-domain certificate unless the instructor and PKI owner have authorized that test.
+This test demonstrates receipt from IPA-CA-trusted clients, but it does not demonstrate that clients are restricted to the student's DNS domain. If the instructor provides an authorized test host with a valid certificate from the same trusted CA and a DNS name outside the student's DNS subdomain, this policy should accept it while Test 2 should reject it. Do not create or use an out-of-domain certificate unless the instructor and PKI owner have authorized that test.
 
 [IMPORTANT]
 ====

@@ -31,6 +31,36 @@ Check that the rsyslog version supplied by the lab's RHEL 9 release supports thi
 Because the allowed pattern covers every hostname in this student's IPA DNS domain, any certificate trusted under the configured IPA CA with a matching DNS SAN can satisfy the name rule. Protect the IPA CA and certificate enrollment permissions. Do not use +x509/certvalid+ or anonymous TLS for this scenario: those modes do not enforce the same permitted DNS name check.
 ====
 
+== Connect to the added sender and aggregator
+
+Use an authorized admin workstation or bastion and the lab SSH credential. Replace the example username and student ID as assigned. Do not put passwords on the command line.
+
+[source,bash]
+----
+ssh jsmith.adm@logsender02.ipa-1001.example.com
+----
+
+On the second sender, verify the host before running the certificate request and sender configuration commands:
+
+[source,bash]
+----
+hostname -f
+realm list
+----
+
+Run +ipa-getcert request+, +ipa-getcert list+, certificate inspection, and sender configuration commands in this SSH session. Before commands that write under +/etc+, install packages, or manage services, start an authorized administrative shell with +sudo -i+; enter +exit+ when finished.
+
+Connect to the aggregator in a second workstation terminal:
+
+[source,bash]
+----
+ssh jsmith.adm@logagg01.ipa-1001.example.com
+----
+
+Run listener-policy edits, +rsyslogd -N1+, service restarts, and receipt checks in the aggregator session. Use an authorized administrative shell with +sudo -i+ for changes under +/etc+, package installation, and service management; enter +exit+ when finished. To create each test event, run the documented SSH +logger+ command from the workstation; it executes +logger+ on the named sender and leaves your shell on the workstation.
+
+If the SSH connection is denied, ask the instructor to check the assigned SSH/HBAC access. Do not disable host-based access controls or broaden SSH access.
+
 == Add the second log sender
 
 Assume the additional RHEL 9 host has already been provisioned, hardened to the RHEL 9 DISA STIG, enrolled in the student's IPA realm, and assigned the FQDN +logsender02.ipa-1001.example.com+.

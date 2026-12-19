@@ -202,6 +202,44 @@ The TLS certificate authenticates the endpoint and protects the channel. It does
 * Never copy a host's private key to another machine or paste it into a ticket, chat, or shared file.
 * Use the RHEL version's supported rsyslog syntax. The configuration below uses the GnuTLS driver, installed by +rsyslog-gnutls+.
 
+=== Connect to the lab hosts over SSH
+
+Start from the authorized admin workstation or bastion. Use the assigned student administrator account and the SSH key or other credential provided for the lab. Do not put passwords on a command line. Replace the example username and student ID with your own values.
+
+[source,bash]
+----
+ssh jsmith.adm@rh9idm01.ipa-1001.example.com
+----
+
+After you connect to the IPA server, confirm you reached the right machine and obtain a Kerberos ticket before running IPA commands:
+
+[source,bash]
+----
+hostname -f
+kinit jsmith.adm
+klist
+----
+
+Run the +ipa service-add+, +ipa user-show+, +ipa host-show+, and +ipa service-show+ commands in this IPA server session. Use the account's IdM privileges; do not use the built-in +admin+ account for routine student work.
+
+To work on the original log sender, open a separate terminal on the workstation and connect:
+
+[source,bash]
+----
+ssh jsmith.adm@logsender01.ipa-1001.example.com
+----
+
+To work on the log aggregator, open another terminal and connect:
+
+[source,bash]
+----
+ssh jsmith.adm@logagg01.ipa-1001.example.com
+----
+
+Run the sender's +ipa-getcert+, certificate inspection, and forwarding configuration commands in the sender session. Run the aggregator's certificate, listener configuration, firewall, and receipt-check commands in the aggregator session. Before commands that write under +/etc+, install packages, or manage services, start an authorized administrative shell on that endpoint with +sudo -i+; enter +exit+ when finished. Do not use +sudo -i+ on the IPA server while running the student account's +ipa+ commands.
+
+If SSH access is denied, ask the instructor to verify the lab's SSH/HBAC assignment and the supplied credential. Do not disable HBAC, change SSH policy, or open SSH broadly to work around an access denial.
+
 === Step 1: Confirm the starting state
 
 On each host, verify its FQDN and IPA enrollment. These are checks, not re-enrollment or hardening steps.
@@ -228,7 +266,46 @@ ipa service-add syslog/logagg01.ipa-1001.example.com
 
 If a principal already exists, inspect it rather than creating a duplicate. Follow your organization's IdM ownership and certificate-profile procedures.
 
-=== Step 3: Request certificates locally
+=== Step 3: Verify the IPA changes
+
+Use these checks immediately after creating or changing IdM objects. Run them in the IPA server SSH session after +kinit jsmith.adm+. They show current directory state; they do not show a complete history of every past change.
+
+[source,bash]
+----
+ipa user-show jsmith.adm --all
+ipa group-show admins --all --raw
+ipa host-show logsender01.ipa-1001.example.com --all
+ipa host-show logagg01.ipa-1001.example.com --all
+ipa service-show syslog/logsender01.ipa-1001.example.com --all
+ipa service-show syslog/logagg01.ipa-1001.example.com --all
+----
+
+Confirm the student user is listed as a member of the intended admin group, both host entries show the expected FQDNs, and each service principal is present. If a service principal already existed, compare its current state with the intended state rather than trying to add it again.
+
+==== Verify the same objects in the IdM Web UI
+
+. From the admin workstation, open +https://rh9idm01.ipa-1001.example.com/ipa/ui/+.
+. Sign in as +jsmith.adm+ using the training password that was changed at first login.
+. Open *Identity* and select *Users*. Search for +jsmith.adm+; open the user and check the group membership.
+. Under *Identity*, open *User Groups*, select +admins+, and confirm +jsmith.adm+ is listed as a member.
+. Under *Identity*, open *Hosts*. Search for +logsender01.ipa-1001.example.com+ and +logagg01.ipa-1001.example.com+ and confirm the host entries.
+. Under *Identity*, open *Services*. Search for +syslog/logsender01.ipa-1001.example.com+ and +syslog/logagg01.ipa-1001.example.com+ and confirm the service principals.
+
+UI labels can vary slightly by IdM version and role permissions. If a menu or object is not visible, use the CLI checks above and ask the instructor to confirm the UI role assignment. The Web UI is useful for checking current objects and relationships; it is not a substitute for retained audit records.
+
+==== Review the directory change audit trail
+
+For a historical record, the instructor or an authorized IdM administrator can review the Directory Server audit log on the IPA server. The audit log may need to be enabled according to site policy, and retention determines how far back it can be reviewed. First identify the server's actual instance directory:
+
+[source,bash]
+----
+sudo ls -l /var/log/dirsrv/
+sudo find /var/log/dirsrv -maxdepth 3 -type f \( -name audit -o -name access \)
+----
+
+The instance name is based on the Kerberos realm and may be +slapd-IPA-1001-EXAMPLE-COM+. If audit logging is enabled, inspect the matching +audit+ file with an approved log viewer or centralized log platform. The +access+ log records directory operations, but Red Hat recommends the more comprehensive audit log for auditing changes made through both IdM APIs and direct LDAP operations. Do not enable or alter audit logging in this trainee exercise without instructor approval.
+
+=== Step 4: Request certificates locally
 
 On the sender, create a protected certificate directory and request its certificate from the IPA CA:
 
@@ -281,7 +358,7 @@ chmod 0600 /etc/rsyslog/tls/*.key
 The certificate profile must permit the certificate's role in the TLS exchange. If an issued certificate lacks an appropriate TLS usage, work with the IdM/PKI administrator to select or configure an approved profile; do not bypass validation.
 ====
 
-=== Step 4: Make the IPA CA available to rsyslog
+=== Step 5: Make the IPA CA available to rsyslog
 
 Both hosts need the IPA CA certificate at the configured path. On an enrolled host, verify the installed certificate:
 
@@ -293,7 +370,7 @@ openssl x509 -in /etc/ipa/ca.crt -noout -subject -issuer
 
 The configurations below refer directly to +/etc/ipa/ca.crt+. If local RHEL policy requires the CA in the system trust store for other services, install the approved CA certificate under +/etc/pki/ca-trust/source/anchors/+ and run +update-ca-trust+. Follow local PKI governance before adding a CA certificate to system trust.
 
-=== Step 5: Configure the aggregator first
+=== Step 6: Configure the aggregator first
 
 On +logagg01.ipa-1001.example.com+, install the GnuTLS driver if it is not already installed:
 
@@ -340,7 +417,7 @@ firewall-cmd --reload
 The simple port command opens TCP/6514 in the selected zone. In production, restrict the source using the applicable firewalld zone or rich rules and upstream firewall or microsegmentation controls. Do not treat a broadly reachable listener as authorized merely because it requires a certificate.
 ====
 
-=== Step 6: Configure the sender
+=== Step 7: Configure the sender
 
 On +logsender01.ipa-1001.example.com+, install the same rsyslog packages. Create +/etc/rsyslog.d/10-tls-forward.conf+:
 
@@ -369,7 +446,7 @@ global(
 
 The +*.*+ selector forwards all facilities and severities. In an operational deployment, review existing STIG and local rsyslog rules first, then forward only required events and avoid duplicate actions or forwarding loops. The disk-assisted queue helps during an outage, but size and monitor it for the expected log rate and outage duration.
 
-=== Step 7: Validate, start, and send a test event
+=== Step 8: Validate, start, and send a test event
 
 On both systems, validate configuration syntax before restarting:
 
@@ -487,6 +564,9 @@ ____
 Then ask what would change when moving from one sender to an enterprise service: certificate issuance and renewal at scale, host inventory and ownership, dynamic authorization policy, segmented collector tiers, centralized monitoring, data-handling rules, capacity and outage planning, and controlled revocation. The identity-based principle remains the same; governance and automation become more important.
 
 == Reference material
+
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/managing_idm_users_groups_hosts_and_access_control_rules/index[Red Hat Enterprise Linux 9: Managing IdM users, groups, hosts, and access control rules] — IdM CLI and Web UI operations.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/accessing_identity_management_services/index[Red Hat Enterprise Linux 9: Accessing Identity Management services] — IdM log locations and audit logging guidance.
 
 * https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/assembly_configuring-a-remote-logging-solution_security-hardening[Red Hat Enterprise Linux 9 Security hardening: Configuring a remote logging solution] — rsyslog TLS receiver and forwarder configuration, packages, and validation.
 * https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_certificates_in_idm/using-certmonger_recovering-from-expired-system-certificates[Red Hat Enterprise Linux 9: Obtaining an IdM certificate for a service using certmonger] — service certificate request and renewal workflow.

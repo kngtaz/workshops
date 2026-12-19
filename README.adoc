@@ -1,0 +1,9 @@
+= Linux and RHEL Sysadmin Workshops
+
+This repository holds training and enablement materials to train Linux and Red Hat Enterprise Linux (RHEL) system administrators. Workshops use practical examples to help sysadmins build skills that apply to real systems and operational work.
+
+Additional workshops will be created over time. Additional code will be added to provision and build the workshop environments.
+
+== Workshops
+
+* link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice: Secure RHEL 9 rsyslog log forwarding]

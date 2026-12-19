@@ -1,0 +1,461 @@
+= Zero Trust ICAM in Practice
+:doctype: book
+:toc: left
+:toclevels: 3
+:sectnums:
+:source-highlighter: rouge
+:revnumber: 1.0
+:revdate: 2026-12-18
+
+Secure Linux log forwarding with RHEL 9, rsyslog, and the IdM certificate authority
+
+[.lead]
+A hands-on workshop for junior Linux system administrators. Configure one RHEL 9 host to forward logs to another using mutually authenticated TLS, with Red Hat Identity Management (IdM/IPA) issuing endpoint certificates.
+
+== Workshop purpose
+
+This workshop connects familiar Linux administration tasks—certificates, services, firewalls, and logs—to Zero Trust Identity, Credential, and Access Management (ICAM). The central lesson is that domain enrollment and network reachability do not, on their own, authorize a host to send logs. Each endpoint proves its identity, and the aggregator permits only the sender identity named in its policy.
+
+[IMPORTANT]
+====
+All three servers are assumed to have been provisioned, hardened to the RHEL 9 DISA STIG, and enrolled in the IPA realm. The workshop adds a narrowly scoped logging service configuration. Do not disable or weaken existing STIG controls to make the lab work.
+====
+
+== Lab environment
+
+[cols="1,2,3",options="header"]
+|===
+|Role |Example FQDN |Identity and responsibility
+
+|Log sender
+|+logsender.ipa.example.com+
+|RHEL 9 host; rsyslog client; owns its private key and sender certificate
+
+|Log aggregator
+|+logagg.ipa.example.com+
+|RHEL 9 host; rsyslog TLS listener; validates and accepts the permitted sender
+
+|Identity service
+|+ipa.ipa.example.com+ (example only)
+|IPA domain +ipa.example.com+; Kerberos realm +IPA.EXAMPLE.COM+; internal CA issues certificates
+|===
+
+[NOTE]
+====
+The IPA server's exact hostname was not specified. Substitute its real FQDN when connecting to or administering IPA. Sender and aggregator FQDNs are workshop examples; change them consistently if your DNS records use different names.
+====
+
+=== Network paths
+
+* Both RHEL hosts must reach the IPA services needed for normal domain operation and certificate enrollment.
+* The sender must resolve and reach +logagg.ipa.example.com+ on TCP port +6514+.
+* The aggregator should accept TCP +6514+ only from approved log senders at the host and network firewalls.
+* Do not expose the rsyslog listener to networks or hosts that have no logging requirement.
+
+== Learning objectives
+
+By the end of the workshop, participants should be able to:
+
+* Explain the difference between authentication and authorization in this logging example.
+* Identify the person, host, certificate, and service identities involved, and explain why a Linux server uses a non-person identity.
+* Describe the policy decision point (PDP) and policy enforcement point (PEP) in the log-forwarding path.
+* Request, inspect, trust, and renew IdM-issued service certificates without copying private keys between hosts.
+* Configure rsyslog for TLS with certificate-chain and peer-name validation in both directions.
+* Validate the path and troubleshoot a denied connection without switching to anonymous or weak TLS authentication.
+
+== Four-hour agenda
+
+[cols="1,2,3",options="header"]
+|===
+|Time |Topic |Participant activity
+
+|0:00–0:25
+|Zero Trust and ICAM basics
+|Map authentication, authorization, credentials, and identity to the lab
+
+|0:25–0:50
+|Architecture and trust decisions
+|Trace one log event and identify the PEP and policy conditions
+
+|0:50–1:25
+|Certificate lifecycle
+|Register service principals, request certificates, inspect SANs and key custody
+
+|1:25–1:35
+|Break
+|
+
+|1:35–2:35
+|Configure rsyslog mTLS
+|Configure aggregator first, then sender, firewall, and service
+
+|2:35–3:10
+|Validate and troubleshoot
+|Send a test event and diagnose controlled failure cases
+
+|3:10–3:35
+|Operations and lifecycle
+|Review renewal, revocation, monitoring, and least-privilege changes
+
+|3:35–4:00
+|Knowledge check and debrief
+|Explain the decision flow and propose the next production controls
+|===
+
+== Concepts in plain language
+
+=== Identity
+
+A digital identity is the name and attributes used to represent an entity. In this lab, the sender and aggregator are non-person entities: systems and services, not human users.
+
+=== Credential
+
+A credential is evidence an entity can present to prove control of an identity. For TLS, the certificate identifies a peer and the matching private key proves possession. The private key stays on its host.
+
+=== Authentication
+
+Authentication answers, “Who is the peer?” Mutual TLS (mTLS) makes each side authenticate the other: the sender validates the aggregator, and the aggregator validates the sender.
+
+=== Authorization
+
+Authorization answers, “May this authenticated peer do this?” The aggregator permits only sender identities named in its rsyslog policy, with network controls narrowing which systems can reach the listener.
+
+=== Policy enforcement point
+
+A PEP is where the decision is enforced. In this lab, the aggregator's TLS listener and rsyslog input enforce certificate and permitted-peer rules. Host and network firewalls provide additional enforcement layers.
+
+=== Policy decision point
+
+A PDP is the logical source of an allow-or-deny decision. In this small lab, the decision is mostly static configuration: a trusted CA plus a permitted peer name. IPA supplies identity and certificates; it does not dynamically decide whether each log message should be accepted.
+
+[IMPORTANT]
+====
+IPA enrollment says a host is recognized in the domain. It does not automatically authorize that host to send logs to every collector. The collector's rsyslog policy grants this specific access.
+====
+
+== Architecture: one connection, multiple checks
+
+[cols="1,1,1",options="header"]
+|===
+|RHEL sender |RHEL aggregator |Log storage or SIEM
+
+|rsyslog plus sender certificate; private key remains local
+|TLS listener plus permitted-peer policy; PEP for this resource
+|Retention, search, alerting, audit, and incident response
+|===
+
+The supporting identity service provides the IPA directory, Kerberos realm, CA, and certmonger certificate lifecycle management. These support endpoint identity but do not replace the collector's access policy.
+
+. The sender resolves the aggregator FQDN and opens TCP/6514.
+. TLS begins. The sender checks that the aggregator certificate chains to the IPA CA and matches +logagg.ipa.example.com+.
+. The aggregator checks the sender certificate chain and requires the permitted peer name +logsender.ipa.example.com+.
+. When authentication and authorization checks pass, rsyslog sends messages over the encrypted connection.
+. The aggregator writes or forwards events according to its logging rules. The receiving system should preserve trusted source attribution and monitor for missing or delayed logs.
+
+[NOTE]
+====
+The TLS certificate authenticates the endpoint and protects the channel. It does not prove that every event generated by a compromised host is true, nor does TLS alone make stored logs tamper-proof.
+====
+
+== Hands-on lab
+
+=== Lab rules
+
+* Use the example hostnames only if they match the lab's DNS and IPA records.
+* Run IPA administrative commands on an authorized IPA admin session. Run each +ipa-getcert+ request on the host that will use that certificate.
+* Never copy a host's private key to another machine or paste it into a ticket, chat, or shared file.
+* Use the RHEL version's supported rsyslog syntax. The configuration below uses the GnuTLS driver, installed by +rsyslog-gnutls+.
+
+=== Step 1: Confirm the starting state
+
+On each host, verify its FQDN and IPA enrollment. These are checks, not re-enrollment or hardening steps.
+
+[source,bash]
+----
+hostname -f
+realm list
+getenforce
+systemctl is-active rsyslog
+----
+
+Confirm forward DNS for both logging hosts resolves to the intended addresses. Confirm time synchronization is healthy; certificate validity checks depend on correct system time.
+
+=== Step 2: Create IdM service identities
+
+As an IPA administrator, register service principals for the rsyslog endpoints. This makes certificate requests explicitly associated with the respective host service identity.
+
+[source,bash]
+----
+ipa service-add syslog/logsender.ipa.example.com
+ipa service-add syslog/logagg.ipa.example.com
+----
+
+If a principal already exists, inspect it rather than creating a duplicate. Follow your organization's IdM ownership and certificate-profile procedures.
+
+=== Step 3: Request certificates locally
+
+On the sender, create a protected certificate directory and request its certificate from the IPA CA:
+
+[source,bash]
+----
+install -d -m 0700 /etc/rsyslog/tls
+
+ipa-getcert request \
+  -K syslog/logsender.ipa.example.com \
+  -D logsender.ipa.example.com \
+  -f /etc/rsyslog/tls/logsender.crt \
+  -k /etc/rsyslog/tls/logsender.key \
+  -C "systemctl restart rsyslog"
+----
+
+On the aggregator, request its own certificate and key:
+
+[source,bash]
+----
+install -d -m 0700 /etc/rsyslog/tls
+
+ipa-getcert request \
+  -K syslog/logagg.ipa.example.com \
+  -D logagg.ipa.example.com \
+  -f /etc/rsyslog/tls/logagg.crt \
+  -k /etc/rsyslog/tls/logagg.key \
+  -C "systemctl restart rsyslog"
+----
+
+Check both requests until certmonger reports successful monitoring:
+
+[source,bash]
+----
+ipa-getcert list
+----
+
+Inspect subject, issuer, validity, SAN, and intended certificate usages. The DNS SAN must match the name configured as the permitted peer. Confirm each key is local and protected:
+
+[source,bash]
+----
+openssl x509 -in /etc/rsyslog/tls/logsender.crt -noout \
+  -subject -issuer -dates -ext subjectAltName -ext extendedKeyUsage
+
+chown root:root /etc/rsyslog/tls/*.key
+chmod 0600 /etc/rsyslog/tls/*.key
+----
+
+[NOTE]
+====
+The certificate profile must permit the certificate's role in the TLS exchange. If an issued certificate lacks an appropriate TLS usage, work with the IdM/PKI administrator to select or configure an approved profile; do not bypass validation.
+====
+
+=== Step 4: Make the IPA CA available to rsyslog
+
+Both hosts need the IPA CA certificate at the configured path. On an enrolled host, verify the installed certificate:
+
+[source,bash]
+----
+test -r /etc/ipa/ca.crt
+openssl x509 -in /etc/ipa/ca.crt -noout -subject -issuer
+----
+
+The configurations below refer directly to +/etc/ipa/ca.crt+. If local RHEL policy requires the CA in the system trust store for other services, install the approved CA certificate under +/etc/pki/ca-trust/source/anchors/+ and run +update-ca-trust+. Follow local PKI governance before adding a CA certificate to system trust.
+
+=== Step 5: Configure the aggregator first
+
+On +logagg.ipa.example.com+, install the GnuTLS driver if it is not already installed:
+
+[source,bash]
+----
+dnf install -y rsyslog rsyslog-gnutls
+----
+
+Create +/etc/rsyslog.d/10-tls-listener.conf+:
+
+[source,rsyslog]
+----
+global(
+  DefaultNetstreamDriverCAFile="/etc/ipa/ca.crt"
+  DefaultNetstreamDriverCertFile="/etc/rsyslog/tls/logagg.crt"
+  DefaultNetstreamDriverKeyFile="/etc/rsyslog/tls/logagg.key"
+)
+
+module(
+  load="imtcp"
+  StreamDriver.Name="gtls"
+  StreamDriver.Mode="1"
+  StreamDriver.AuthMode="x509/name"
+  PermittedPeer=["logsender.ipa.example.com"]
+)
+
+input(
+  type="imtcp"
+  port="6514"
+)
+----
+
+The listener accepts TLS only and permits the named sender identity. Open the port only where the network path requires it. Check the active zone and configure the host firewall according to the lab firewall policy:
+
+[source,bash]
+----
+firewall-cmd --get-active-zones
+firewall-cmd --permanent --add-port=6514/tcp
+firewall-cmd --reload
+----
+
+[NOTE]
+====
+The simple port command opens TCP/6514 in the selected zone. In production, restrict the source using the applicable firewalld zone or rich rules and upstream firewall or microsegmentation controls. Do not treat a broadly reachable listener as authorized merely because it requires a certificate.
+====
+
+=== Step 6: Configure the sender
+
+On +logsender.ipa.example.com+, install the same rsyslog packages. Create +/etc/rsyslog.d/10-tls-forward.conf+:
+
+[source,rsyslog]
+----
+global(
+  DefaultNetstreamDriverCAFile="/etc/ipa/ca.crt"
+  DefaultNetstreamDriverCertFile="/etc/rsyslog/tls/logsender.crt"
+  DefaultNetstreamDriverKeyFile="/etc/rsyslog/tls/logsender.key"
+)
+
+*.* action(
+  type="omfwd"
+  target="logagg.ipa.example.com"
+  port="6514"
+  protocol="tcp"
+  StreamDriver="gtls"
+  StreamDriverMode="1"
+  StreamDriverAuthMode="x509/name"
+  StreamDriverPermittedPeers="logagg.ipa.example.com"
+  action.resumeRetryCount="-1"
+  queue.type="LinkedList"
+  queue.filename="secure-forward"
+)
+----
+
+The +*.*+ selector forwards all facilities and severities. In an operational deployment, review existing STIG and local rsyslog rules first, then forward only required events and avoid duplicate actions or forwarding loops. The disk-assisted queue helps during an outage, but size and monitor it for the expected log rate and outage duration.
+
+=== Step 7: Validate, start, and send a test event
+
+On both systems, validate configuration syntax before restarting:
+
+[source,bash]
+----
+rsyslogd -N 1
+----
+
+If validation succeeds, restart and enable the service:
+
+[source,bash]
+----
+systemctl enable --now rsyslog
+systemctl restart rsyslog
+systemctl --no-pager --full status rsyslog
+----
+
+On the sender, generate a uniquely identifiable event:
+
+[source,bash]
+----
+logger -p authpriv.notice "ZT-ICAM workshop test from logsender.ipa.example.com"
+----
+
+On the aggregator, look for the message in the configured destination (with the default RHEL ruleset, commonly +/var/log/messages+):
+
+[source,bash]
+----
+grep -F "ZT-ICAM workshop test" /var/log/messages
+journalctl -u rsyslog --since "10 minutes ago" --no-pager
+----
+
+Record evidence: successful TLS connection, successful message receipt, correct sender attribution, and no rsyslog configuration or certificate errors.
+
+== Guided troubleshooting exercise
+
+For each fault, predict which check should deny access, then inspect the logs and correct only that fault. Restore the approved configuration afterward.
+
+[cols="2,2,2",options="header"]
+|===
+|Injected fault |Expected result |What to inspect
+
+|Change the sender's permitted aggregator name to a name not in the aggregator certificate SAN/CN.
+|Sender rejects aggregator identity; no messages are sent.
+|Sender journal; certificate SAN; target and permitted-peer spelling; DNS name used by the action.
+
+|Change the aggregator's permitted peer to an incorrect sender name.
+|Aggregator rejects sender certificate identity.
+|Aggregator journal; sender certificate SAN; +PermittedPeer+ setting.
+
+|Temporarily point one endpoint at an untrusted CA file.
+|TLS certificate-chain validation fails.
+|CA file path and issuer chain on that endpoint.
+
+|Block TCP/6514 between the hosts.
+|Connection times out or is refused before TLS completes.
+|Host and network firewall rules, listener status, DNS, route, and port reachability.
+
+|Use an expired certificate in a controlled lab snapshot.
+|Peer certificate validation fails.
+|Certificate validity dates, system time, certmonger state, and renewal logs.
+|===
+
+[IMPORTANT]
+====
+Do not “fix” a failure by setting anonymous TLS, disabling name checks, trusting any certificate, or copying the aggregator's private key to the sender. Find the layer that denied access: network reachability, certificate chain, peer name, certificate validity, local key permissions, or rsyslog policy.
+====
+
+== Operations after the lab
+
+* *Renewal:* certmonger tracks the IdM-issued certificates. Check +ipa-getcert list+, renewal status, certificate-expiry monitoring, and whether the post-renewal action reloads the service as intended.
+* *Revocation and offboarding:* when a host is retired or compromised, remove its access from collector policy and network rules, revoke or invalidate its credential through the approved PKI process, and verify that new TLS connections are denied.
+* *Least privilege:* add only required sender names to the collector's permitted-peer list. Avoid broad wildcards unless the security owner approves the scope and lifecycle.
+* *Key custody:* keep each private key local and root-readable only. Back it up only under approved key-management controls. Never distribute a shared fleet key.
+* *Log integrity and availability:* monitor forwarding health, queues, dropped messages, collector capacity, time synchronization, and storage protections. TLS protects data in transit; protect logs at rest and retain audit trails.
+* *Data handling:* confirm forwarded logs are authorized for the destination's classification, impact level, retention, and mission need. Avoid forwarding secrets or unnecessary sensitive fields.
+* *Configuration management:* manage rsyslog policy, CA trust, firewall rules, and certificate enrollment consistently through approved configuration management. Review drift and document service owners.
+
+== Knowledge check
+
+. Why is an IPA-enrolled host not automatically allowed to send logs to every aggregator?
+. In this lab, what proves the sender's identity to the aggregator? What proves the aggregator's identity to the sender?
+. Which configuration is the main rsyslog authorization control on the aggregator?
+. What is the difference between certificate-chain validation and permitted-peer name validation?
+. What does the sender's disk queue help with? What risks does it not solve?
+. If the correct certificate is presented but TCP/6514 is blocked, which control denied the connection?
+. Why does mTLS not prove that an event generated by a compromised host is true?
+
+.Answer guide
+[%collapsible]
+====
+. Enrollment establishes a recognized domain identity; access to a specific resource still needs an explicit authorization policy.
+. The sender certificate and corresponding private key prove sender identity; the aggregator certificate and key prove server identity.
+. The authenticated TLS listener plus the +PermittedPeer+ allowlist; host and network firewalls are additional enforcement layers.
+. Chain validation checks that a trusted CA issued the certificate and that it is valid. Name validation checks that the certificate identifies the specific expected peer.
+. It can buffer messages while forwarding is temporarily unavailable. It does not guarantee unlimited capacity, protect logs from a compromised sender, or make stored logs tamper-proof.
+. A network or host firewall denied the connection before certificate authentication.
+. A valid credential identifies the host. A compromised host can still generate or alter events before rsyslog transmits them.
+====
+
+== Instructor debrief
+
+Ask the trainee to explain the flow without reading the configuration:
+
+[quote]
+____
+The sender connects to the collector. Both validate the other's certificate against the IPA CA and expected peer name. The collector's permitted-peer policy authorizes this sender for this listener. Firewalls restrict the network path. Rsyslog sends only after the checks succeed.
+____
+
+Then ask what would change when moving from one sender to an enterprise service: certificate issuance and renewal at scale, host inventory and ownership, dynamic authorization policy, segmented collector tiers, centralized monitoring, data-handling rules, capacity and outage planning, and controlled revocation. The identity-based principle remains the same; governance and automation become more important.
+
+== Reference material
+
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/assembly_configuring-a-remote-logging-solution_security-hardening[Red Hat Enterprise Linux 9 Security hardening: Configuring a remote logging solution] — rsyslog TLS receiver and forwarder configuration, packages, and validation.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_certificates_in_idm/using-certmonger_recovering-from-expired-system-certificates[Red Hat Enterprise Linux 9: Obtaining an IdM certificate for a service using certmonger] — service certificate request and renewal workflow.
+* https://dodcio.defense.gov/Portals/0/Documents/Cyber/ICAM_Strategy.pdf[DoD Identity, Credential, and Access Management Strategy] — enterprise ICAM goals and shared-service direction.
+* https://dodcio.defense.gov/Portals/0/Documents/Cyber/DoD_Enterprise_ICAM_Reference_Design.pdf[DoD Enterprise ICAM Reference Design] — identity, credential, attribute, and access-management capabilities.
+* https://csrc.nist.gov/pubs/sp/800/207/final[NIST SP 800-207, Zero Trust Architecture] — resource-focused access and policy concepts.
+* https://csrc.nist.gov/pubs/sp/800/207/A/final[NIST SP 800-207A, Cloud-Native Zero Trust Architecture] — identity-tier enforcement for applications and services.
+* https://www.rfc-editor.org/rfc/rfc5425[RFC 5425, TLS Transport Mapping for Syslog] — syslog over TLS.
+
+[NOTE]
+====
+Workshop material for instructional use. Apply the current system authorization, DISA STIG, DoD/Component ICAM, PKI, and data-handling requirements that govern the actual environment.
+====

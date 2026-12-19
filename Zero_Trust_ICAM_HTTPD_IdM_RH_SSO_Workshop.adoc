@@ -1,0 +1,463 @@
+= Zero Trust ICAM in Practice: IdM Logins and SSO for Apache HTTP Server
+:doctype: book
+:toc: left
+:toclevels: 3
+:sectnums:
+:source-highlighter: rouge
+:revnumber: 0.1-draft
+:revdate: 2026-12-19
+
+Protect an Apache HTTPD website first with IdM credentials, then with Red Hat SSO using OpenID Connect
+
+[.lead]
+A hands-on workshop for Linux, Identity Management, web, and identity administrators. First secure an Apache HTTP Server website with prompted IdM credentials and LDAP over TLS. Then replace the direct web login with a single sign-on flow through Red Hat SSO / Red Hat build of Keycloak.
+
+[WARNING]
+====
+== IN DEVELOPMENT — NOT READY FOR STUDENTS
+
+This workshop is a draft. Do not assign it to students until the lab topology, commands, modules, product versions, and account/group authorization have been validated end to end.
+
+The Apache OpenID Connect module proposed for Part 2, +mod_auth_openidc+, is not officially supported by Red Hat build of Keycloak; Red Hat's documentation describes its example as best-effort. Validate the selected module's RHEL packaging, lifecycle, security maintenance, and support owner before using it in any production design.
+====
+
+== Workshop purpose
+
+This two-part workshop shows two ways to connect a web application to enterprise identity:
+
+. *Part 1 — Direct IdM authentication:* Apache prompts the browser for an IdM username and password using HTTP Basic authentication. The browser-to-Apache connection is HTTPS, and Apache validates the credentials against IdM over LDAPS or LDAP with StartTLS. Authorization is limited to a designated IdM group.
+. *Part 2 — Federated web SSO:* Apache becomes an OpenID Connect (OIDC) relying party (RP). It redirects the browser to Red Hat SSO / Red Hat build of Keycloak. The SSO service can federate users from IdM. If a valid SSO session already exists, the user returns to the site without a second credential prompt. Otherwise, the SSO service presents its login flow. Apache validates the OIDC response and applies the site's access policy.
+
+The second part replaces the direct Apache-to-IdM password prompt with browser-based federation. In Part 2, the website should not receive the user's IdM password; the identity provider authenticates the user and returns a protocol response to the registered client.
+
+[IMPORTANT]
+====
+A valid identity-provider session means the user is *authenticated*. The website must still decide whether that identity is *authorized* for this application. The workshop must configure an explicit application allowlist or group/role policy; do not infer authorization from “the user logged into SSO.”
+====
+
+== Lab environment
+
+This example assumes the repository's shared training IdM deployment and an assigned student DNS suffix. An isolated IdM or SSO realm may be substituted if the instructor provisions all required records, certificates, and client registrations.
+
+[cols="1,2,2,3",options="header"]
+|===
+|Role |Example FQDN / name |Identity and responsibility |Security boundary
+
+|Identity Management
+|+idm01.ipa.example.com+
+|Primary DNS domain +ipa.example.com+; Kerberos realm +IPA.EXAMPLE.COM+; IdM users and groups; CA; LDAP endpoint
+|Authoritative directory, credentials, group data, and certificate issuance
+
+|Apache HTTPD host
+|Host: +web01.student01.ipa.example.com+; website alias: +portal.student01.ipa.example.com+
+|RHEL 9 host enrolled in IdM; serves the website at the DNS alias; machine hostname differs from browser-facing name
+|TLS endpoint and web access enforcement point
+
+|Website access group
+|+web-portal-users+
+|IdM group containing only approved lab users
+|Part 1 application authorization; Part 2 group/role mapping source if federated
+
+|Red Hat SSO / Red Hat build of Keycloak
+|+sso.example.com+ (example)
+|Identity provider; holds or federates user identities; has an OIDC realm and registered Apache client
+|Authenticates the browser and issues OIDC responses for registered clients
+
+|Student browser
+|Uses +https://portal.student01.ipa.example.com/+
+|Presents credentials in Part 1; follows SSO redirect in Part 2
+|User endpoint; browser must validate the site's certificate
+|===
+
+[NOTE]
+====
+Replace example DNS suffixes, realm, base DN, group, and hostnames with assigned lab values. The web-facing DNS alias is intentionally different from the HTTPD machine hostname. The certificate must contain the alias in its Subject Alternative Name (SAN), and users must browse to that alias. A DNS CNAME record alone does not make the alias valid for TLS.
+====
+
+=== DNS alias and TLS certificate requirement
+
+Create an IdM DNS record for the user-facing name +portal.student01.ipa.example.com+ that resolves to the HTTPD host. It may be a CNAME pointing to +web01.student01.ipa.example.com+, or an A/AAAA record, depending on the lab DNS design. The HTTPD virtual host should use the alias as its +ServerName+.
+
+The website certificate must identify the DNS name the browser uses. Put +portal.student01.ipa.example.com+ in the certificate's +subjectAltName = DNS:+ entry. The machine FQDN may be a separate SAN if administrators also access the host by that name. Modern browser validation is based on SAN; do not rely on Common Name alone. The certificate's subject CN may be set to the alias for compatibility, but the SAN is the identity browsers validate.
+
+Part 2 must use the same stable HTTPS alias for the OIDC redirect URI and registered client. Any change to the alias requires coordinated DNS, certificate, Apache virtual-host, and SSO-client updates.
+
+=== Network paths
+
+[cols="1,2,2",options="header"]
+|===
+|Traffic |Purpose |Expected control
+
+|Browser to HTTPD, TCP/443
+|HTTPS website access in both parts
+|Permit only approved user/client networks; HTTP redirects to HTTPS or is disabled
+
+|HTTPD to IdM, TCP/636 or TCP/389 with StartTLS
+|LDAP search and user credential validation in Part 1; optional directory access for group authorization
+|TLS with IdM CA validation; permit only the web host to reach required directory services
+
+|HTTPD to SSO, TCP/443
+|OIDC discovery, token exchange, and session-related provider endpoints in Part 2
+|TLS trust validation; permit only required outbound access
+
+|Browser to SSO, TCP/443
+|Login, logout, and browser redirect flow in Part 2
+|Browser can resolve and reach the configured IdP hostname
+
+|HTTPD host to IdM CA / enrollment services
+|Host enrollment, service certificate issuance and renewal
+|Use the lab's approved IdM client and certificate lifecycle paths
+|===
+
+Do not expose LDAP/LDAPS broadly. Limit directory access to the required application host and IdM infrastructure. Do not assume a successful directory bind or OIDC response replaces application network segmentation.
+
+== Learning objectives
+
+By the end of the workshop, participants should be able to:
+
+* Explain the ICAM roles of user identity, credentials, authentication, group/role authorization, federation, and audit.
+* Configure Apache HTTPD to serve HTTPS at a DNS alias that differs from the machine hostname.
+* Request or install a web certificate whose SAN contains the user-facing alias.
+* Configure Apache Basic authentication to validate IdM credentials through encrypted LDAP and authorize only a named IdM group.
+* Explain that Basic authentication exposes the credential to the web server and is safe only over correctly validated HTTPS; it is not SSO.
+* Register an Apache OIDC client and configure a browser redirect to Red Hat SSO / Red Hat build of Keycloak.
+* Trace both SSO cases: a valid existing IdP session returns the user without a new prompt; no valid session invokes the IdP login flow.
+* Configure user federation from IdM to the SSO service when the workshop requires the same IdM identities in both parts.
+* Distinguish authentication at the identity provider from authorization at the website.
+* Validate logout, session expiration, group/role checks, certificate errors, and denied access.
+
+== Four-hour agenda
+
+[cols="1,2,3",options="header"]
+|===
+|Time |Topic |Participant activity
+
+|0:00–0:25
+|Zero Trust ICAM and web identity
+|Map IdM, Apache, browser, and SSO identities and trust boundaries
+
+|0:25–0:50
+|DNS alias, HTTPS, and certificate identity
+|Compare machine hostname, CNAME/alias, virtual host, SAN, and browser URL
+
+|0:50–1:35
+|Part 1: direct IdM login
+|Configure HTTPS, Basic prompt, LDAP TLS, and group authorization
+
+|1:35–1:45
+|Break
+|
+
+|1:45–2:10
+|SSO / OIDC architecture
+|Register client, redirect URI, claims, and user federation plan
+
+|2:10–3:05
+|Part 2: replace direct login with SSO
+|Configure Apache as OIDC RP and map authenticated identity to application access
+
+|3:05–3:35
+|Validate and troubleshoot
+|Test existing SSO session, new login redirect, denied user, logout, and failure cases
+
+|3:35–4:00
+|Operations, ICAM evidence, and debrief
+|Review credential exposure, session lifecycle, logs, supportability, and change plan
+|===
+
+== ICAM concepts in this workshop
+
+[cols="1,2,2,2",options="header"]
+|===
+|ICAM capability |Part 1: direct IdM login |Part 2: federated SSO |Evidence
+
+|Identity management
+|IdM stores user identity and group membership; HTTPD consumes the username returned after LDAP authentication.
+|IdM can be the federated user store for the SSO service; SSO establishes an IdP subject and emits configured claims.
+|IdM user/group entry; SSO federated user; mapped subject/username; application owner
+
+|Credential management
+|The user presents an IdM password to the browser, which sends it to HTTPD under HTTPS. HTTPD validates it by binding to IdM over TLS. The web server can see the credential.
+|The user authenticates at the IdP. Apache receives an OIDC response, not the user's IdM password. Client credentials are secrets held by Apache and must be protected.
+|IdM password policy; TLS certificate chain; protected client secret; no secrets in repository or logs
+
+|Authentication
+|HTTPD delegates user verification to IdM over LDAPS or StartTLS.
+|Red Hat SSO authenticates the user and establishes the IdP session; Apache validates the OIDC protocol response.
+|Positive/negative authentication tests; token issuer, audience, signature, state, nonce, and redirect checks
+
+|Authorization
+|Apache permits only users in the designated IdM website group.
+|Apache permits only users with the required application group/role or explicit policy; a valid SSO session alone is not enough.
+|Allowed and denied group members; tested claim/role mapping; policy review
+
+|Federation
+|No browser federation; HTTPD checks supplied credentials against IdM.
+|OIDC connects the web application to the IdP. Optional LDAP federation connects the IdP to the IdM user store.
+|Registered client, exact redirect URI, configured IdM user federation, certificate trust
+
+|Audit and session lifecycle
+|HTTPD and IdM record login/denial events; direct Basic Auth is repeated when the browser prompts or reuses its auth cache.
+|IdP and HTTPD record authentication, policy, session and callback events; SSO session and application session have distinct lifetimes.
+|Correlated logs, logout tests, expiry behavior, retention and access rules
+|===
+
+== Architecture and authentication flows
+
+=== Part 1: HTTPD prompts for IdM credentials
+
+. The user browses to +https://portal.student01.ipa.example.com/+. DNS resolves the alias to the HTTPD host.
+. HTTPD presents a certificate whose SAN contains +portal.student01.ipa.example.com+; the browser validates the certificate and TLS connection.
+. Apache returns an HTTP Basic authentication challenge. The browser prompts for a username and password.
+. Apache searches IdM LDAP for the unique user entry and validates the supplied password using a user bind over LDAPS or StartTLS.
+. Apache checks the configured website group. It serves the protected page only when authentication and authorization both pass.
+
+Basic authentication encodes credentials for transport; it does not encrypt them. HTTPS must be mandatory and correctly configured on every browser-to-HTTPD path. HTTPD receives the user's password in this model, so it is a more credential-sensitive trust boundary than the OIDC design in Part 2.
+
+=== Part 2: Apache redirects to SSO
+
+. The browser requests the protected page. Apache sees no valid local OIDC session and redirects the browser to the IdP authorization endpoint.
+. If the browser already has a valid SSO session for that IdP, the IdP can complete the authorization flow without asking the user to enter credentials again, subject to the IdP's reauthentication, MFA, and policy requirements.
+. If there is no valid SSO session, the IdP presents its login flow. If LDAP federation is configured, the user can authenticate with their IdM identity through the IdP.
+. The IdP redirects the browser to the exact registered HTTPS callback URI with an authorization code. Apache exchanges the code using its confidential-client credentials and validates the response.
+. Apache establishes an application session and applies its own authorization rule, such as a required group or role claim.
+
+The browser's IdP cookie is sent to the IdP during the redirect; Apache should not read or impersonate that cookie. The web application must not treat any syntactically valid token as sufficient: it must validate issuer, audience/client, signature, time, state, nonce, and the intended claims using the selected supported module.
+
+== Part 1 lab: direct IdM login
+
+=== Step 1 — Confirm host, DNS, and IdM enrollment
+
+On the HTTPD server, confirm its machine hostname, IdM enrollment, DNS records, and IdM CA trust. The machine name and user-facing alias must remain distinct.
+
+[source,bash]
+----
+hostname -f
+realm list
+getent ahosts web01.student01.ipa.example.com
+getent ahosts portal.student01.ipa.example.com
+----
+
+The DNS alias should resolve to the intended HTTPD host. If it is a CNAME, verify its canonical target and confirm that the target has the expected address. Confirm that the host is enrolled in IdM and can reach the CA and directory services.
+
+=== Step 2 — Create or verify an IdM authorization group
+
+Use a student-scoped admin account or instructor-provisioned group. Add only users who should access the website. Do not grant the global IdM administrators group access simply to make the lab succeed.
+
+[source,bash]
+----
+ipa group-show web-portal-users --all
+ipa user-show student01
+----
+
+The exact group DN and user entries depend on the lab's base DN. Record one allowed user and one valid IdM user who is intentionally not in the website group for authorization testing.
+
+=== Step 3 — Issue the HTTPS service certificate for the alias
+
+Use the approved lab CA process to issue an HTTP service certificate with the browser-facing alias in SAN. If using IdM CA, register the appropriate HTTP service principal for the alias and follow the current RHEL certmonger procedure. Confirm that the HTTPD host is authorized to request/use that service certificate.
+
+[IMPORTANT]
+====
+The certificate SAN must include +portal.student01.ipa.example.com+. Having only +web01.student01.ipa.example.com+ in the certificate is insufficient when users browse to the alias. A DNS CNAME is a naming record; TLS certificate identity validation still checks the requested DNS name against the certificate.
+====
+
+Inspect the certificate before installing it:
+
+[source,bash]
+----
+openssl x509 -in /etc/pki/tls/certs/portal.crt -noout \
+  -subject -issuer -dates -ext subjectAltName
+----
+
+Store the private key with restrictive permissions and configure certificate renewal. Do not use a self-signed certificate in the student browser flow unless the exercise explicitly teaches and controls trust bootstrap.
+
+=== Step 4 — Configure HTTPD HTTPS virtual host
+
+Install the RHEL HTTPD and SSL modules using the approved RHEL repositories. Configure a virtual host whose +ServerName+ is the alias. Redirect cleartext HTTP to HTTPS or close port 80, except for any explicitly approved certificate-validation use.
+
+[source,apache]
+----
+<VirtualHost *:443>
+    ServerName portal.student01.ipa.example.com
+    DocumentRoot /var/www/html/secure
+
+    SSLEngine on
+    SSLCertificateFile /etc/pki/tls/certs/portal.crt
+    SSLCertificateKeyFile /etc/pki/tls/private/portal.key
+    # Configure the issuer chain as required by the installed RHEL httpd/mod_ssl version.
+
+    <Location />
+        AuthType Basic
+        AuthName "Student portal"
+        AuthBasicProvider ldap
+        AuthLDAPURL "ldaps://idm01.ipa.example.com:636/cn=users,cn=accounts,dc=ipa,dc=example,dc=com?uid?sub?(objectClass=person)"
+        AuthLDAPBindDN "<READ_ONLY_LOOKUP_DN>"
+        AuthLDAPBindPassword "<PROTECTED_SECRET_SOURCE>"
+        Require ldap-group "cn=web-portal-users,cn=groups,cn=accounts,dc=ipa,dc=example,dc=com"
+    </Location>
+</VirtualHost>
+----
+
+This is a teaching template, not a copy/paste-ready configuration. Confirm the installed RHEL Apache modules, LDAP URL and base DN, group membership schema, group lookup permissions, certificate directives, secret handling, and TLS policy for the exact RHEL release. Configure Apache's LDAP TLS trust using the method supported by its installed +mod_ldap+ build, such as +LDAPTrustedGlobalCert+ and +LDAPTrustedMode+ or the approved system trust integration; verify both CA chain and server name validation.
+
+Use a narrowly privileged LDAP search identity only if anonymous user search is not permitted; protect its credential using an approved secret mechanism and file access controls. Never commit bind passwords into the repository. Apache's LDAP provider performs a user search followed by a bind using the password provided by the browser. Require an exact allowed group or equivalent authorization filter; +Require valid-user+ alone would allow every directory user who can authenticate. Confirm that the IdM group schema and Apache's LDAP authorization check agree for direct and nested group membership.
+
+=== Step 5 — Validate Part 1 behavior
+
+* Browse to the alias over HTTPS and confirm the certificate SAN matches the alias.
+* Confirm the browser prompts for credentials and an approved IdM user can authenticate.
+* Confirm the valid but non-member IdM user is denied by group authorization.
+* Confirm an invalid password is rejected and no protected content is returned.
+* Confirm the directory connection uses TLS and certificate verification; inspect HTTPD and IdM logs.
+* Confirm an HTTP request cannot carry Basic credentials over cleartext.
+* Review web and LDAP logs for accidental credential exposure; do not log passwords or Authorization headers.
+
+== Part 2 lab: replace the prompt with SSO
+
+=== Step 1 — Prepare the SSO realm and IdM user federation
+
+Use a dedicated workshop realm or a student-scoped test realm in the approved Red Hat SSO / Red Hat build of Keycloak lab. Keep the SSO administrator separate from the student account. If the same IdM users should authenticate in Part 2, configure user federation to the IdM LDAP service over TLS and validate the CA chain.
+
+The IdP administrator should configure only the needed user attributes and group/role mappings. Test that a student account can authenticate through the IdP and that the website authorization group is represented in the expected claim or role. Avoid synchronizing credentials into Apache. User federation behavior and mapping are version-specific; follow the deployed product's administration guide.
+
+=== Step 2 — Register the Apache OIDC client
+
+Create a confidential OIDC client for the website in the SSO realm. Register the exact callback URI for the selected Apache module, for example:
+
+[source,text]
+----
+https://portal.student01.ipa.example.com/oidc/callback
+----
+
+Use the actual callback path required by the chosen +mod_auth_openidc+ release; it may differ from this example. Restrict valid redirect URIs to the exact HTTPS alias and callback path. Configure the issuer/discovery URL, client ID, secret, signing algorithms, claims, and session/logout behavior according to the deployed RHBK/RHSSO version.
+
+=== Step 3 — Configure Apache as an OIDC relying party
+
+Install and maintain an Apache OIDC module from a source approved for the operating environment. Red Hat build of Keycloak documentation gives a best-effort +mod_auth_openidc+ example and explicitly states the module is not officially supported by Red Hat build of Keycloak. Confirm a support owner and applicable RHEL package/lifecycle before proceeding.
+
+The following excerpt illustrates the required concepts. Use the module documentation and the exact provider version to complete directives; do not deploy this abbreviated example as-is.
+
+[source,apache]
+----
+OIDCProviderMetadataURL https://sso.example.com/realms/student01/.well-known/openid-configuration
+OIDCClientID portal-student01
+OIDCClientSecret <LOAD_FROM_PROTECTED_SECRET_STORE>
+OIDCRedirectURI https://portal.student01.ipa.example.com/oidc/callback
+OIDCCryptoPassphrase <UNIQUE_PROTECTED_LOCAL_SECRET>
+OIDCRemoteUserClaim preferred_username
+
+<Location />
+    AuthType openid-connect
+    Require valid-user
+</Location>
+----
+
+For the final lab, replace the broad +Require valid-user+ rule with the application authorization policy. Depending on the module version, use a validated group/role claim rule or map a trusted claim into an Apache authorization mechanism. Explicitly reject authenticated users who lack the application role. Verify that claim values are issuer-controlled and that only the intended client/audience is accepted.
+
+Do not place client secrets, crypto passphrases, or signing material in source control, shell history, Apache world-readable files, or a public workshop. Apply restrictive ownership and permissions and document rotation.
+
+=== Step 4 — Demonstrate existing-session and new-login paths
+
+. In a browser session with an active SSO session, open the portal alias. The browser is redirected to the IdP; the IdP recognizes its session and returns the browser to Apache without asking for credentials again, unless policy requires reauthentication or MFA.
+. In a clean/private browser session without an IdP session, open the portal alias. Apache redirects to the IdP, which displays its configured login flow. After successful login and authorization, the user returns to the portal.
+. Test a valid user without the website group/role. Authentication may succeed at the IdP, but Apache must deny the protected resource.
+. Remove or expire the IdP session and verify the next request redirects to the IdP.
+. Test application logout and IdP logout separately; document whether logout ends one or both sessions.
+
+=== Step 5 — Remove Part 1 direct login
+
+After Part 2 passes, remove the LDAP Basic Auth directives from the website location and remove any obsolete bind credential. Confirm there is no fallback provider that accepts direct IdM passwords. Keep LDAPS only if the SSO federation or another authorized service still requires it.
+
+Part 2 should leave the user with the IdP login experience and keep the browser-to-site and site-to-IdP communication under TLS. Apache should receive only the validated OIDC identity/claims and establish its own application session.
+
+== Troubleshooting and negative tests
+
+[cols="1,2,2",options="header"]
+|===
+|Symptom |Likely cause |Check
+
+|Browser rejects site certificate
+|Certificate SAN contains machine hostname only, alias DNS mismatch, untrusted CA, or expired certificate
+|Browser URL, DNS alias, virtual host +ServerName+, certificate SAN, chain and dates
+
+|User repeatedly receives Basic Auth prompt
+|LDAP search base/filter is wrong, user bind fails, or browser auth cache is stale
+|Apache error log, LDAP TLS trust, base DN, uid attribute, account state, time
+
+|Valid IdM user authenticates but sees 403
+|User is not in the approved website group or group schema/membership lookup does not match Apache expectations
+|IdM group membership, exact group DN, nested-group behavior, Apache authorization logs
+
+|OIDC callback fails
+|Wrong redirect URI, issuer URL, clock, TLS trust, client secret, state/nonce, or callback path
+|RHBK client config, provider metadata, Apache module logs, clocks, proxy headers
+
+|SSO login succeeds but application denies user
+|User lacks required app group/role claim or claim mapping is wrong
+|Token claims from trusted logs/tools, IdP mapper, client scopes, Apache authorization policy
+
+|User is unexpectedly prompted at SSO
+|No valid IdP session, browser blocks cookies, different IdP hostname/realm, or policy requires reauthentication/MFA
+|IdP session, browser cookie policy, issuer URL, authentication flow and session settings
+
+|Part 2 still accepts an IdM Basic password
+|Part 1 provider or fallback remains configured
+|Effective Apache configuration, auth provider order, stale config files, service reload
+|===
+
+Never fix an OIDC failure by disabling issuer, audience, signature, state, nonce, certificate, or redirect-URI checks. Never fix an LDAP TLS failure by accepting untrusted certificates or switching to cleartext binds.
+
+== Operations and Zero Trust considerations
+
+* *Credential exposure:* Part 1 delivers a reusable password to the web server over TLS. The web host, Apache modules, error handling, and memory become part of the credential trust boundary. Part 2 reduces this exposure by having the IdP authenticate the user and returning an OIDC response to Apache.
+* *Least privilege:* use a designated IdM group in Part 1 and a specific application role/group claim in Part 2. Authentication alone does not imply authorization.
+* *TLS identity:* keep the CNAME/alias, browser URL, Apache +ServerName+, certificate SAN, IdP redirect URI, and token issuer/client configuration consistent.
+* *Certificate lifecycle:* track renewal of the Apache alias certificate and the IdP certificate. Test reloads and expiration monitoring without copying private keys.
+* *Session lifecycle:* define IdP and application session duration, reauthentication, MFA, logout, revocation response, and behavior during IdP outage.
+* *Secret handling:* store LDAP lookup credentials (if needed), OIDC client secrets, and crypto passphrases in approved protected locations. Rotate and audit them.
+* *Logging:* record authentication decisions without logging passwords, Basic Authorization headers, full tokens, or unnecessary personal data. Protect and retain IdP and Apache logs under policy.
+* *Availability:* document the effect of IdM or IdP unavailability. Part 2 should fail closed for protected paths; do not silently fall back to direct passwords.
+* *Module support:* verify the Apache OIDC module's vendor support, package source, CVE response, and compatibility with the selected Red Hat SSO/RHBK release before operational use.
+* *Change control:* use a controlled transition. Test direct login, SSO login, denial, logout, and rollback in a nonproduction environment before replacing the authentication method.
+
+== Knowledge check
+
+. Why must the website certificate include the DNS alias in SAN even though that alias points to the HTTPD host by CNAME?
+. Where is the user's password in Part 1, and which network connections must be protected with TLS?
+. Why does +Require valid-user+ not fully express the website's authorization policy?
+. What happens when the browser already has a valid SSO session at the identity provider?
+. What is the difference between IdM user federation to SSO and Apache directly validating a user's password against IdM?
+. Does a valid OIDC authentication automatically authorize the user for the website?
+. What is the support caveat for +mod_auth_openidc+ with Red Hat build of Keycloak?
+
+[.answer]
+.Instructor answer guide
+====
+. TLS hostname verification checks the browser-requested alias against the certificate SAN. DNS CNAME resolution does not change the requested TLS identity.
+. The browser sends Basic credentials to HTTPD over HTTPS; HTTPD validates them against IdM over LDAPS or StartTLS. Both links must be protected and certificate-validated.
+. It permits any authenticated user. The application must require an approved group, role, or explicit allowlist.
+. The IdP can reuse its session and redirect back without a new prompt, subject to policy, MFA, and reauthentication requirements.
+. Federation lets the IdP validate/fetch IdM-backed identities and then issue an OIDC response; direct LDAP Basic authentication makes HTTPD handle the password itself.
+. No. The website still applies resource-specific authorization based on trusted claims or policy.
+. Red Hat build of Keycloak documentation describes +mod_auth_openidc+ integration as best-effort and does not officially support the module.
+====
+
+== Instructor debrief
+
+Ask the student to describe the change in the trust boundary: “In Part 1, Apache receives the user's IdM password and checks it against IdM over a protected LDAP connection. In Part 2, the browser authenticates at the IdP; Apache validates the OIDC response and authorizes the application role. Existing IdP sessions can avoid another prompt, but authentication does not replace the website's access policy.”
+
+Before removing the draft notice, validate the certificate issuance process for DNS aliases, IdM LDAP search/group behavior, exact RHEL and SSO versions, Apache OIDC module support/ownership, redirect/logout behavior, group claims, failure handling, and all student lab accounts.
+
+== References
+
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/deploying_web_servers_and_reverse_proxies/index[Red Hat Enterprise Linux 9: Deploying web servers and reverse proxies].
+* https://httpd.apache.org/docs/2.4/mod/mod_authnz_ldap.html[Apache HTTP Server 2.4: mod_authnz_ldap] — LDAP search/bind authentication, LDAP authorization, and TLS configuration.
+* https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_certificates_in_idm/using-certmonger_recovering-from-expired-system-certificates[Red Hat Enterprise Linux 9: Obtaining an IdM certificate for a service using certmonger] — service certificates and Subject Alternative Name.
+* https://docs.redhat.com/en/documentation/red_hat_build_of_keycloak/26.6/html-single/securing_applications_and_services_guide/policy-enforcer-[Red Hat build of Keycloak 26.6: Configuring the mod_auth_openidc Apache HTTPD module] — example OIDC client settings and support caveat.
+* https://docs.redhat.com/en/documentation/red_hat_build_of_keycloak/26.6/html/server_administration_guide/user-storage-federation[Red Hat build of Keycloak 26.6: LDAP user federation].
+* https://docs.redhat.com/en/documentation/red_hat_build_of_keycloak/26.6/html/server_administration_guide/red_hat_build_of_keycloak_features_and_concepts[Red Hat build of Keycloak 26.6: Features and concepts] — SSO, OIDC, browser redirects, sessions, and user federation.
+* https://csrc.nist.gov/pubs/sp/800/207/final[NIST SP 800-207, Zero Trust Architecture].
+* https://dodcio.defense.gov/Portals/0/Documents/Cyber/ICAM_Strategy.pdf[DoD Identity, Credential, and Access Management Strategy].
+
+[.small]
+Workshop material for instructional use. Apply the current system authorization, DISA STIG, DoD/Component ICAM, PKI, web application, and data-handling requirements governing the actual environment. Draft 0.1 · 19 December 2026.

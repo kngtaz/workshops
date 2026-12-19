@@ -5,7 +5,7 @@ set -euo pipefail
 
 # Environment overrides are supported, for example:
 # IPA_SERVER=idm01.example.net IPA_DOMAIN=example.net IPA_REALM=EXAMPLE.NET \
-#   STUDENT_ID=1001 STUDENT_USER=jsmith ./provision-student.sh
+#   STUDENT_ID=01 STUDENT_USER=jsmith ./provision-student.sh
 IPA_SERVER="${IPA_SERVER:-idm01.ipa.example.com}"
 IPA_DOMAIN="${IPA_DOMAIN:-ipa.example.com}"
 IPA_REALM="${IPA_REALM:-IPA.EXAMPLE.COM}"
@@ -25,7 +25,7 @@ if ! command -v ipa >/dev/null 2>&1; then
     exit 2
 fi
 
-STUDENT_LABEL="student-${STUDENT_ID}"
+STUDENT_LABEL="student${STUDENT_ID}"
 STUDENT_DOMAIN="${STUDENT_LABEL}.${IPA_DOMAIN}"
 USERS_GROUP="${STUDENT_LABEL}-users"
 HOSTS_GROUP="${STUDENT_LABEL}-hosts"

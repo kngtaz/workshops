@@ -6,6 +6,8 @@ Additional workshops will be created over time. Additional code will be added to
 
 == Workshops
 
+The workshops use one shared IPA deployment (`idm01.ipa.example.com`, primary DNS domain `ipa.example.com`, Kerberos realm `IPA.EXAMPLE.COM`). Each student is assigned a DNS subdomain such as `student01.ipa.example.com`; replace the student ID in hostnames with the assigned value.
+
 * link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice: Secure RHEL 9 rsyslog log forwarding] (Last updated: 2026-12-18)
 +
 Configure secure RHEL 9 log forwarding with rsyslog and IPA-issued certificates. Practice mTLS, peer identity restrictions, firewall and service checks, and log-delivery verification.

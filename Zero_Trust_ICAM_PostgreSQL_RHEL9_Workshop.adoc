@@ -32,7 +32,7 @@ IdM domain membership alone does not automatically create a PostgreSQL login or 
 This workshop assumes foundational Zero Trust knowledge and basic RHEL command-line skills. No PostgreSQL administration experience is required.
 
 * Suggested duration: 4 hours, plus an optional 60-minute Kerberos extension.
-* The three RHEL 9 systems are provisioned, hardened to the RHEL 9 DISA STIG, and enrolled in the student's IPA domain.
+* The three RHEL 9 systems are provisioned, hardened to the RHEL 9 DISA STIG, and enrolled in the shared IPA realm.
 * An IPA internal CA is available and certificate enrollment works on enrolled clients.
 * The PostgreSQL host is either a clean lab host or has an instructor-approved PostgreSQL instance with no production data.
 * The trainee has an authorized SSH credential and the assigned named IPA administrator account.
@@ -45,25 +45,25 @@ Do not weaken STIG controls, broaden database or SSH access, reuse production cr
 
 == Lab environment
 
-The example student ID is +1001+. Replace it with the assigned ID in every DNS name and Kerberos realm. The +appclient01+ host represents an application server or trusted administration client. The database is external to that application host.
+This example uses student ID +01+ and the DNS subdomain +student01.ipa.example.com+. Replace 01 with the assigned ID in student-scoped hostnames; all students use the shared IPA server +idm01.ipa.example.com+, primary DNS domain +ipa.example.com+, and Kerberos realm +IPA.EXAMPLE.COM+. The +appclient01+ host represents an application server or trusted administration client. The database is external to that application host.
 
 [cols="1,2,2,3",options="header"]
 |===
 |Role |Example FQDN |Example identity |Responsibility
 
 |Identity service
-|+rh9idm01.ipa-1001.example.com+
-|IPA domain +ipa-1001.example.com+; realm +IPA-1001.EXAMPLE.COM+
+|+idm01.ipa.example.com+
+|Primary DNS domain +ipa.example.com+; student DNS suffix +student01.ipa.example.com+; shared realm +IPA.EXAMPLE.COM+
 |User and host directory, Kerberos KDC, internal CA, certificate lifecycle
 
 |PostgreSQL server
-|+pgdb01.ipa-1001.example.com+
-|Service principal +postgres/pgdb01.ipa-1001.example.com+
+|+pgdb01.student01.ipa.example.com+
+|Service principal +postgres/pgdb01.student01.ipa.example.com+
 |External RHEL 9 database service; validates TLS client certificates and database authentication
 
 |Application client
-|+appclient01.ipa-1001.example.com+
-|Service principal +postgres/appclient01.ipa-1001.example.com+
+|+appclient01.student01.ipa.example.com+
+|Service principal +postgres/appclient01.student01.ipa.example.com+
 |RHEL 9 host that represents an application connecting to the database
 |===
 
@@ -74,7 +74,7 @@ The sample addresses +192.0.2.10+ and +192.0.2.20+ used below are documentation-
 
 === Student account
 
-Use the assigned student administrator account, for example +jsmith.adm+ for John Smith. The initial training password follows the classroom formula +Smith!1001+; change it at first login and never reuse it outside the isolated lab. Do not use the shared built-in IPA +admin+ account for routine student work.
+Use the assigned named account, for example +jsmith.adm+ for John Smith. The account is a member of the student's scoped RBAC group in the shared IPA realm; do not add it to the global IPA +admins+ group. The example initial classroom password is +Smith!01+; change it at first login and never reuse it outside the isolated lab. Do not use the built-in IPA +admin+ account for routine student work.
 
 === Network flows
 
@@ -221,7 +221,7 @@ The +verify-ca+ check validates the certificate chain; it does not match the cli
 
 === Lab rules
 
-* Replace +1001+ and the example username with the values assigned to the trainee.
+* Replace +01+ and the example username with the values assigned to the trainee.
 * Use the authorized student account and the lab's SSH credential. If HBAC denies access, contact the instructor; do not bypass HBAC.
 * Run IPA administrative commands on the IPA server after obtaining a Kerberos ticket.
 * Run certificate requests on the host that will use each certificate. Keep every private key on that host.
@@ -235,7 +235,7 @@ From the authorized admin workstation, open a terminal and connect to the IPA ho
 
 [source,bash]
 ----
-ssh jsmith.adm@rh9idm01.ipa-1001.example.com
+ssh jsmith.adm@idm01.ipa.example.com
 ----
 
 Confirm the host and obtain a Kerberos ticket for the IPA CLI:
@@ -251,12 +251,12 @@ Open separate workstation terminals for the PostgreSQL host and application clie
 
 [source,bash]
 ----
-ssh jsmith.adm@pgdb01.ipa-1001.example.com
+ssh jsmith.adm@pgdb01.student01.ipa.example.com
 ----
 
 [source,bash]
 ----
-ssh jsmith.adm@appclient01.ipa-1001.example.com
+ssh jsmith.adm@appclient01.student01.ipa.example.com
 ----
 
 If SSH is denied, ask the instructor to verify the credential and the lab's HBAC assignment. Do not change host access controls as part of this exercise.
@@ -282,8 +282,8 @@ Confirm the expected FQDN, IPA domain, enforcing SELinux mode, and synchronized 
 
 [source,bash]
 ----
-getent ahostsv4 pgdb01.ipa-1001.example.com
-getent ahostsv4 appclient01.ipa-1001.example.com
+getent ahostsv4 pgdb01.student01.ipa.example.com
+getent ahostsv4 appclient01.student01.ipa.example.com
 ----
 
 Write down the database interface IP and the application-client source IP. Use these addresses in the PostgreSQL listen and firewall configuration and the narrow +pg_hba.conf+ rule. Do not use the documentation-only addresses from the environment table.
@@ -294,32 +294,32 @@ On the IPA server, while signed in as +jsmith.adm+ with a valid Kerberos ticket,
 
 [source,bash]
 ----
-ipa service-add postgres/pgdb01.ipa-1001.example.com
-ipa service-add postgres/appclient01.ipa-1001.example.com
+ipa service-add postgres/pgdb01.student01.ipa.example.com
+ipa service-add postgres/appclient01.student01.ipa.example.com
 ----
 
 If IPA reports that a principal already exists, inspect it instead of adding it again. Verify the current state from the CLI:
 
 [source,bash]
 ----
-ipa host-show pgdb01.ipa-1001.example.com --all
-ipa host-show appclient01.ipa-1001.example.com --all
-ipa service-show postgres/pgdb01.ipa-1001.example.com --all
-ipa service-show postgres/appclient01.ipa-1001.example.com --all
+ipa host-show pgdb01.student01.ipa.example.com --all
+ipa host-show appclient01.student01.ipa.example.com --all
+ipa service-show postgres/pgdb01.student01.ipa.example.com --all
+ipa service-show postgres/appclient01.student01.ipa.example.com --all
 ----
 
 ==== Verify in the IdM Web UI
 
-. From the admin workstation, open +https://rh9idm01.ipa-1001.example.com/ipa/ui/+.
+. From the admin workstation, open +https://idm01.ipa.example.com/ipa/ui/+.
 . Sign in as +jsmith.adm+ with the password changed at first login.
-. Under *Identity*, open *Hosts*. Search for +pgdb01.ipa-1001.example.com+ and +appclient01.ipa-1001.example.com+ and verify both host entries.
-. Under *Identity*, open *Services*. Search for +postgres/pgdb01.ipa-1001.example.com+ and +postgres/appclient01.ipa-1001.example.com+ and verify the service principals.
+. Under *Identity*, open *Hosts*. Search for +pgdb01.student01.ipa.example.com+ and +appclient01.student01.ipa.example.com+ and verify both host entries.
+. Under *Identity*, open *Services*. Search for +postgres/pgdb01.student01.ipa.example.com+ and +postgres/appclient01.student01.ipa.example.com+ and verify the service principals.
 
 Menu labels can differ slightly by IdM version and permissions. The Web UI and CLI show current object state. Historical change review depends on the IdM audit logging and retention configured by the lab.
 
 === Step 4: Install or verify PostgreSQL on the database host
 
-Connect to +pgdb01.ipa-1001.example.com+ by SSH. Use an authorized administrative shell. If the instructor supplied a clean host, list the available module streams and install the stream selected for the class. These commands use PostgreSQL 16:
+Connect to +pgdb01.student01.ipa.example.com+ by SSH. Use an authorized administrative shell. If the instructor supplied a clean host, list the available module streams and install the stream selected for the class. These commands use PostgreSQL 16:
 
 [source,bash]
 ----
@@ -382,8 +382,8 @@ Open an authorized administrative shell on +pgdb01+ and run:
 ----
 sudo -i
 ipa-getcert request \
-  -K postgres/pgdb01.ipa-1001.example.com \
-  -D pgdb01.ipa-1001.example.com \
+  -K postgres/pgdb01.student01.ipa.example.com \
+  -D pgdb01.student01.ipa.example.com \
   -f /var/lib/pgsql/data/server.crt \
   -k /var/lib/pgsql/data/server.key \
   -C "chown postgres:postgres /var/lib/pgsql/data/server.crt /var/lib/pgsql/data/server.key && chmod 0400 /var/lib/pgsql/data/server.key && restorecon -F /var/lib/pgsql/data/server.crt /var/lib/pgsql/data/server.key && systemctl restart postgresql.service"
@@ -401,7 +401,7 @@ stat -c '%U:%G %a %n' /var/lib/pgsql/data/server.key
 exit
 ----
 
-Confirm the DNS SAN is +pgdb01.ipa-1001.example.com+, the issuer is the expected IPA CA, and only the PostgreSQL service can read the key.
+Confirm the DNS SAN is +pgdb01.student01.ipa.example.com+, the issuer is the expected IPA CA, and only the PostgreSQL service can read the key.
 
 === Step 6: Configure PostgreSQL TLS and client certificate verification
 
@@ -522,8 +522,8 @@ sudo -i
 dnf install -y postgresql
 install -d -m 0700 -o jsmith.adm -g jsmith.adm /home/jsmith.adm/.postgresql
 ipa-getcert request \
-  -K postgres/appclient01.ipa-1001.example.com \
-  -D appclient01.ipa-1001.example.com \
+  -K postgres/appclient01.student01.ipa.example.com \
+  -D appclient01.student01.ipa.example.com \
   -f /home/jsmith.adm/.postgresql/postgresql.crt \
   -k /home/jsmith.adm/.postgresql/postgresql.key \
   -C "chown jsmith.adm:jsmith.adm /home/jsmith.adm/.postgresql/postgresql.crt /home/jsmith.adm/.postgresql/postgresql.key && chmod 0600 /home/jsmith.adm/.postgresql/postgresql.key && restorecon -RF /home/jsmith.adm/.postgresql"
@@ -532,7 +532,7 @@ openssl x509 -in /home/jsmith.adm/.postgresql/postgresql.crt -noout -subject -is
 exit
 ----
 
-Confirm the client certificate SAN is +appclient01.ipa-1001.example.com+ and the key is readable only by the assigned user. The client certificate proves the TLS client's endpoint identity; the +workshop_app+ or +workshop_ro+ role is a separate database identity.
+Confirm the client certificate SAN is +appclient01.student01.ipa.example.com+ and the key is readable only by the assigned user. The client certificate proves the TLS client's endpoint identity; the +workshop_app+ or +workshop_ro+ role is a separate database identity.
 
 === Step 9: Connect from the application client
 
@@ -540,7 +540,7 @@ On +appclient01+, sign in as the trainee account. First confirm the client can r
 
 [source,bash]
 ----
-pg_isready -h pgdb01.ipa-1001.example.com -p 5432
+pg_isready -h pgdb01.student01.ipa.example.com -p 5432
 ----
 
 The expected result is that the server is accepting connections. If it is not, check PostgreSQL service state, the TCP/5432 listening socket, active firewalld zone and rule, and the intervening network firewall before troubleshooting credentials.
@@ -561,7 +561,7 @@ PGSSLMODE=verify-full \
 PGSSLROOTCERT=/etc/ipa/ca.crt \
 PGSSLCERT="$HOME/.postgresql/postgresql.crt" \
 PGSSLKEY="$HOME/.postgresql/postgresql.key" \
-psql "host=pgdb01.ipa-1001.example.com port=5432 dbname=inventorydb user=workshop_app"
+psql "host=pgdb01.student01.ipa.example.com port=5432 dbname=inventorydb user=workshop_app"
 ----
 
 At the +psql+ prompt, verify the connection and test the permissions:
@@ -585,7 +585,7 @@ PGSSLMODE=verify-full \
 PGSSLROOTCERT=/etc/ipa/ca.crt \
 PGSSLCERT="$HOME/.postgresql/postgresql.crt" \
 PGSSLKEY="$HOME/.postgresql/postgresql.key" \
-psql "host=pgdb01.ipa-1001.example.com port=5432 dbname=inventorydb user=workshop_ro"
+psql "host=pgdb01.student01.ipa.example.com port=5432 dbname=inventorydb user=workshop_ro"
 ----
 
 The read-only role should be able to select rows. Attempt an insert and observe the authorization denial:
@@ -666,10 +666,10 @@ Use the IPA CLI from the IPA server to confirm the IdM identities still exist:
 [source,bash]
 ----
 kinit jsmith.adm
-ipa service-show postgres/pgdb01.ipa-1001.example.com --all
-ipa service-show postgres/appclient01.ipa-1001.example.com --all
-ipa host-show pgdb01.ipa-1001.example.com --all
-ipa host-show appclient01.ipa-1001.example.com --all
+ipa service-show postgres/pgdb01.student01.ipa.example.com --all
+ipa service-show postgres/appclient01.student01.ipa.example.com --all
+ipa host-show pgdb01.student01.ipa.example.com --all
+ipa host-show appclient01.student01.ipa.example.com --all
 ----
 
 Use the IdM Web UI paths in Step 3 to review current host and service objects. Use +ipa-getcert list+ on each enrolled endpoint to review certificate requests and renewal tracking.
@@ -691,14 +691,14 @@ This extension shows human authentication through the IPA Kerberos realm. It is 
 
 === Create a PostgreSQL service keytab
 
-The server's Kerberos service principal is +postgres/pgdb01.ipa-1001.example.com@IPA-1001.EXAMPLE.COM+. Confirm the service exists in IdM. On +pgdb01+, obtain a keytab to a protected path using the site's approved IPA administrator process:
+The server's Kerberos service principal is +postgres/pgdb01.student01.ipa.example.com@IPA.EXAMPLE.COM+. Confirm the service exists in IdM. On +pgdb01+, obtain a keytab to a protected path using the site's approved IPA administrator process:
 
 [source,bash]
 ----
 sudo -i
 ipa-getkeytab \
-  -s rh9idm01.ipa-1001.example.com \
-  -p postgres/pgdb01.ipa-1001.example.com \
+  -s idm01.ipa.example.com \
+  -p postgres/pgdb01.student01.ipa.example.com \
   -k /var/lib/pgsql/data/postgres.keytab
 chown postgres:postgres /var/lib/pgsql/data/postgres.keytab
 chmod 0600 /var/lib/pgsql/data/postgres.keytab
@@ -714,14 +714,14 @@ In +pg_ident.conf+, add an explicit principal-to-role map. Replace the principal
 [source,conf]
 ----
 # MAPNAME   SYSTEM-USERNAME                         PG-USERNAME
-ipa_admins  jsmith.adm@IPA-1001.EXAMPLE.COM          jsmith.adm
+ipa_admins  jsmith.adm@IPA.EXAMPLE.COM          jsmith.adm
 ----
 
 In +pg_hba.conf+, add a narrow rule for the human administrator before broader matching rules:
 
 [source,conf]
 ----
-hostssl inventorydb jsmith.adm 192.0.2.20/32 gss map=ipa_admins krb_realm=IPA-1001.EXAMPLE.COM clientcert=verify-ca
+hostssl inventorydb jsmith.adm 192.0.2.20/32 gss map=ipa_admins krb_realm=IPA.EXAMPLE.COM clientcert=verify-ca
 ----
 
 Create the PostgreSQL role +jsmith.adm+ if it does not already exist. Grant only the approved database access, for example read-only access to the sample table. Validate the files, reload or restart PostgreSQL, and inspect logs before testing.
@@ -736,7 +736,7 @@ PGSSLMODE=verify-full \
 PGSSLROOTCERT=/etc/ipa/ca.crt \
 PGSSLCERT="$HOME/.postgresql/postgresql.crt" \
 PGSSLKEY="$HOME/.postgresql/postgresql.key" \
-psql "host=pgdb01.ipa-1001.example.com port=5432 dbname=inventorydb user=jsmith.adm"
+psql "host=pgdb01.student01.ipa.example.com port=5432 dbname=inventorydb user=jsmith.adm"
 ----
 
 This connection requires a trusted client certificate, a valid Kerberos ticket accepted by the PostgreSQL service, an explicit principal mapping, and PostgreSQL grants for the mapped role. IPA group membership does not automatically create PostgreSQL role membership; any group-to-role lifecycle must be deliberately designed and governed.
@@ -748,7 +748,7 @@ This connection requires a trusted client certificate, a valid Kerberos ticket a
 |Symptom |Check |Likely layer
 
 |Cannot resolve the database name
-|+getent ahostsv4 pgdb01.ipa-1001.example.com+ and IPA DNS records
+|+getent ahostsv4 pgdb01.student01.ipa.example.com+ and IPA DNS records
 |DNS / host identity
 
 |Connection times out

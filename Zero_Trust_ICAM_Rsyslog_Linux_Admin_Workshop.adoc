@@ -28,63 +28,67 @@ All three servers are assumed to have been provisioned, hardened to the RHEL 9 D
 |Role |Example FQDN |Identity and responsibility
 
 |Log sender
-|+logsender01.ipa-1001.example.com+
+|+logsender01.student01.ipa.example.com+
 |RHEL 9 host; rsyslog client; owns its private key and sender certificate
 
 |Log aggregator
-|+logagg01.ipa-1001.example.com+
+|+loglistener01.student01.ipa.example.com+
 |RHEL 9 host; rsyslog TLS listener; validates and accepts the permitted sender
 
 |Identity service
-|+rh9idm01.ipa-1001.example.com+ (example only)
-|IPA domain +ipa-1001.example.com+; Kerberos realm +IPA-1001.EXAMPLE.COM+; internal CA issues certificates
+|+idm01.ipa.example.com+ (example only)
+|Primary DNS domain +ipa.example.com+; student DNS suffix +student01.ipa.example.com+; shared Kerberos realm +IPA.EXAMPLE.COM+; internal CA issues certificates
 |===
 
 [NOTE]
 ====
-Use the assigned student ID in place of 1001 throughout the example. The IPA DNS domain follows +ipa-<studentid>.example.com+ and the IPA server follows +rh9idm01.ipa-<studentid>.example.com+. Verify the example sender and aggregator FQDNs against the lab DNS records.
+Use the assigned student ID in place of 01 in the student DNS label. Every student uses the shared IPA server +idm01.ipa.example.com+, primary DNS domain +ipa.example.com+, and Kerberos realm +IPA.EXAMPLE.COM+. A student with ID 01 uses the DNS subdomain +student01.ipa.example.com+; substitute the assigned ID in host FQDNs and peer rules. Verify the host records against lab DNS.
 ====
 
-=== Student-specific IPA domain and administrator
+=== Student DNS subdomain and administrator
 
-Each student receives an isolated IPA domain. The examples in this workshop use student ID 1001; replace 1001 consistently with the assigned student ID.
+All students use the same IPA deployment, primary DNS domain +ipa.example.com+, and Kerberos realm +IPA.EXAMPLE.COM+. Each student is assigned a DNS subdomain under that domain. This example uses student ID 01 and subdomain +student01.ipa.example.com+; replace 01 with the assigned ID.
 
 [cols="1,2",options="header"]
 |===
-|Item |Example for John Smith, student ID 1001
+|Item |Example for John Smith, student ID 01
 
-|IPA DNS domain
-|+ipa-1001.example.com+
+|Primary IPA DNS domain
+|+ipa.example.com+
+
+|Student DNS subdomain
+|+student01.ipa.example.com+
 
 |IPA server
-|+rh9idm01.ipa-1001.example.com+
+|+idm01.ipa.example.com+
 
 |Kerberos realm
-|+IPA-1001.EXAMPLE.COM+
+|+IPA.EXAMPLE.COM+
 
 |Student administrator username
 |+jsmith.adm+ (first initial, last name, then +.adm+)
 
 |Initial training password
-|+Smith!1001+ (last name followed by an exclamation mark and student ID)
+|+Smith!01+ (last name followed by an exclamation mark and student ID)
 |===
 
-Create one named administrator account per student inside that student's IPA domain; do not share the built-in IPA +admin+ account. For the example user, an IPA administrator can create the account and grant it domain administrator privileges:
+Create or verify each named student account through the workshop provisioning process. Students receive only the scoped student role for their host/service entries and lab hosts; do not add them to the global IPA +admins+ group or share the built-in IPA +admin+ account.
 
 [source,bash]
 ----
-ipa user-add jsmith.adm --first=John --last=Smith --password
-ipa group-add-member admins --users=jsmith.adm
+ipa user-show jsmith.adm
+ipa group-show student01-users --all
+ipa role-show student01-workshop-admin --all
 ----
 
-Set the initial password to +Smith!1001+ when prompted. The student should change it at first login. This predictable formula is for an isolated, temporary classroom lab only; do not use it for production or reuse it outside the workshop. Never place actual student passwords in the repository.
+The initial password convention for this example is +Smith!01+ (last name, exclamation mark, and student ID); the instructor provisions the account securely and the student changes the initial password at first login. This classroom convention is not for production. Never place actual student passwords in the repository.
 
-All hostnames in this workshop use +ipa-1001.example.com+. Use each student's assigned ID in the domain, IPA server FQDN, Kerberos realm, certificate names, and rsyslog peer rules.
+Hostnames use the student's subdomain, for example +logsender01.student01.ipa.example.com+ and +loglistener01.student01.ipa.example.com+. The IPA server, primary DNS domain, and realm stay +idm01.ipa.example.com+, +ipa.example.com+, and +IPA.EXAMPLE.COM+ for every student.
 
 === Network paths
 
 * Both RHEL hosts must reach the IPA services needed for normal domain operation and certificate enrollment.
-* The sender must resolve and reach +logagg01.ipa-1001.example.com+ on TCP port +6514+.
+* The sender must resolve and reach +loglistener01.student01.ipa.example.com+ on TCP port +6514+.
 * The aggregator should accept TCP +6514+ only from approved log senders at the host and network firewalls.
 * Do not expose the rsyslog listener to networks or hosts that have no logging requirement.
 
@@ -203,8 +207,8 @@ IPA enrollment says a host is recognized in the domain. It does not automaticall
 The supporting identity service provides the IPA directory, Kerberos realm, CA, and certmonger certificate lifecycle management. These support endpoint identity but do not replace the collector's access policy.
 
 . The sender resolves the aggregator FQDN and opens TCP/6514.
-. TLS begins. The sender checks that the aggregator certificate chains to the IPA CA and matches +logagg01.ipa-1001.example.com+.
-. The aggregator checks the sender certificate chain and requires the permitted peer name +logsender01.ipa-1001.example.com+.
+. TLS begins. The sender checks that the aggregator certificate chains to the IPA CA and matches +loglistener01.student01.ipa.example.com+.
+. The aggregator checks the sender certificate chain and requires the permitted peer name +logsender01.student01.ipa.example.com+.
 . When authentication and authorization checks pass, rsyslog sends messages over the encrypted connection.
 . The aggregator writes or forwards events according to its logging rules. The receiving system should preserve trusted source attribution and monitor for missing or delayed logs.
 
@@ -228,7 +232,7 @@ Start from the authorized admin workstation or bastion. Use the assigned student
 
 [source,bash]
 ----
-ssh jsmith.adm@rh9idm01.ipa-1001.example.com
+ssh jsmith.adm@idm01.ipa.example.com
 ----
 
 After you connect to the IPA server, confirm you reached the right machine and obtain a Kerberos ticket before running IPA commands:
@@ -240,20 +244,20 @@ kinit jsmith.adm
 klist
 ----
 
-Run the +ipa service-add+, +ipa user-show+, +ipa host-show+, and +ipa service-show+ commands in this IPA server session. Use the account's IdM privileges; do not use the built-in +admin+ account for routine student work.
+Run the +ipa service-add+, +ipa user-show+, +ipa host-show+, and +ipa service-show+ commands with the assigned student account after obtaining its Kerberos ticket. Its scoped RBAC role permits only the student subdomain's host and service operations. Do not use the built-in +admin+ account or grant the student membership in global +admins+.
 
 To work on the original log sender, open a separate terminal on the workstation and connect:
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender01.ipa-1001.example.com
+ssh jsmith.adm@logsender01.student01.ipa.example.com
 ----
 
 To work on the log aggregator, open another terminal and connect:
 
 [source,bash]
 ----
-ssh jsmith.adm@logagg01.ipa-1001.example.com
+ssh jsmith.adm@loglistener01.student01.ipa.example.com
 ----
 
 Run the sender's +ipa-getcert+, certificate inspection, and forwarding configuration commands in the sender session. Run the aggregator's certificate, listener configuration, firewall, and receipt-check commands in the aggregator session. Before commands that write under +/etc+, install packages, or manage services, start an authorized administrative shell on that endpoint with +sudo -i+; enter +exit+ when finished. Do not use +sudo -i+ on the IPA server while running the student account's +ipa+ commands.
@@ -283,8 +287,8 @@ As an IPA administrator, register service principals for the rsyslog endpoints. 
 
 [source,bash]
 ----
-ipa service-add syslog/logsender01.ipa-1001.example.com
-ipa service-add syslog/logagg01.ipa-1001.example.com
+ipa service-add syslog/logsender01.student01.ipa.example.com
+ipa service-add syslog/loglistener01.student01.ipa.example.com
 ----
 
 If a principal already exists, inspect it rather than creating a duplicate. Follow your organization's IdM ownership and certificate-profile procedures.
@@ -296,23 +300,24 @@ Use these checks immediately after creating or changing IdM objects. Run them in
 [source,bash]
 ----
 ipa user-show jsmith.adm --all
-ipa group-show admins --all --raw
-ipa host-show logsender01.ipa-1001.example.com --all
-ipa host-show logagg01.ipa-1001.example.com --all
-ipa service-show syslog/logsender01.ipa-1001.example.com --all
-ipa service-show syslog/logagg01.ipa-1001.example.com --all
+ipa group-show student01-users --all --raw
+ipa role-show student01-workshop-admin --all
+ipa host-show logsender01.student01.ipa.example.com --all
+ipa host-show loglistener01.student01.ipa.example.com --all
+ipa service-show syslog/logsender01.student01.ipa.example.com --all
+ipa service-show syslog/loglistener01.student01.ipa.example.com --all
 ----
 
-Confirm the student user is listed as a member of the intended admin group, both host entries show the expected FQDNs, and each service principal is present. If a service principal already existed, compare its current state with the intended state rather than trying to add it again.
+Confirm the student user is listed in +student01-users+ and has the +student01-workshop-admin+ role, both host entries show the expected FQDNs, and each service principal is present. If a service principal already existed, compare its current state with the intended state rather than trying to add it again.
 
 ==== Verify the same objects in the IdM Web UI
 
-. From the admin workstation, open +https://rh9idm01.ipa-1001.example.com/ipa/ui/+.
+. From the admin workstation, open +https://idm01.ipa.example.com/ipa/ui/+.
 . Sign in as +jsmith.adm+ using the training password that was changed at first login.
 . Open *Identity* and select *Users*. Search for +jsmith.adm+; open the user and check the group membership.
-. Under *Identity*, open *User Groups*, select +admins+, and confirm +jsmith.adm+ is listed as a member.
-. Under *Identity*, open *Hosts*. Search for +logsender01.ipa-1001.example.com+ and +logagg01.ipa-1001.example.com+ and confirm the host entries.
-. Under *Identity*, open *Services*. Search for +syslog/logsender01.ipa-1001.example.com+ and +syslog/logagg01.ipa-1001.example.com+ and confirm the service principals.
+. Under *Identity*, open *User Groups*, select +student01-users+, and confirm +jsmith.adm+ is listed as a member. Under *IPA Server* -> *Role-Based Access Control* -> *Roles*, confirm the scoped +student01-workshop-admin+ role is assigned.
+. Under *Identity*, open *Hosts*. Search for +logsender01.student01.ipa.example.com+ and +loglistener01.student01.ipa.example.com+ and confirm the host entries.
+. Under *Identity*, open *Services*. Search for +syslog/logsender01.student01.ipa.example.com+ and +syslog/loglistener01.student01.ipa.example.com+ and confirm the service principals.
 
 UI labels can vary slightly by IdM version and role permissions. If a menu or object is not visible, use the CLI checks above and ask the instructor to confirm the UI role assignment. The Web UI is useful for checking current objects and relationships; it is not a substitute for retained audit records.
 
@@ -326,7 +331,7 @@ sudo ls -l /var/log/dirsrv/
 sudo find /var/log/dirsrv -maxdepth 3 -type f \( -name audit -o -name access \)
 ----
 
-The instance name is based on the Kerberos realm and may be +slapd-IPA-1001-EXAMPLE-COM+. If audit logging is enabled, inspect the matching +audit+ file with an approved log viewer or centralized log platform. The +access+ log records directory operations, but Red Hat recommends the more comprehensive audit log for auditing changes made through both IdM APIs and direct LDAP operations. Do not enable or alter audit logging in this trainee exercise without instructor approval.
+The instance name is based on the Kerberos realm and may be +slapd-IPA-EXAMPLE-COM+. If audit logging is enabled, inspect the matching +audit+ file with an approved log viewer or centralized log platform. The +access+ log records directory operations, but Red Hat recommends the more comprehensive audit log for auditing changes made through both IdM APIs and direct LDAP operations. Do not enable or alter audit logging in this trainee exercise without instructor approval.
 
 === Step 4: Request certificates locally
 
@@ -337,8 +342,8 @@ On the sender, create a protected certificate directory and request its certific
 install -d -m 0700 /etc/rsyslog/tls
 
 ipa-getcert request \
-  -K syslog/logsender01.ipa-1001.example.com \
-  -D logsender01.ipa-1001.example.com \
+  -K syslog/logsender01.student01.ipa.example.com \
+  -D logsender01.student01.ipa.example.com \
   -f /etc/rsyslog/tls/logsender.crt \
   -k /etc/rsyslog/tls/logsender.key \
   -C "systemctl restart rsyslog"
@@ -351,8 +356,8 @@ On the aggregator, request its own certificate and key:
 install -d -m 0700 /etc/rsyslog/tls
 
 ipa-getcert request \
-  -K syslog/logagg01.ipa-1001.example.com \
-  -D logagg01.ipa-1001.example.com \
+  -K syslog/loglistener01.student01.ipa.example.com \
+  -D loglistener01.student01.ipa.example.com \
   -f /etc/rsyslog/tls/logagg.crt \
   -k /etc/rsyslog/tls/logagg.key \
   -C "systemctl restart rsyslog"
@@ -395,7 +400,7 @@ The configurations below refer directly to +/etc/ipa/ca.crt+. If local RHEL poli
 
 === Step 6: Configure the aggregator first
 
-On +logagg01.ipa-1001.example.com+, install the GnuTLS driver if it is not already installed:
+On +loglistener01.student01.ipa.example.com+, install the GnuTLS driver if it is not already installed:
 
 [source,bash]
 ----
@@ -417,7 +422,7 @@ module(
   StreamDriver.Name="gtls"
   StreamDriver.Mode="1"
   StreamDriver.AuthMode="x509/name"
-  PermittedPeer=["logsender01.ipa-1001.example.com"]
+  PermittedPeer=["logsender01.student01.ipa.example.com"]
 )
 
 input(
@@ -467,7 +472,7 @@ The +semanage+ command is provided by +policycoreutils-python-utils+. If the por
 
 === Step 7: Configure the sender
 
-On +logsender01.ipa-1001.example.com+, install the same rsyslog packages. Create +/etc/rsyslog.d/10-tls-forward.conf+:
+On +logsender01.student01.ipa.example.com+, install the same rsyslog packages. Create +/etc/rsyslog.d/10-tls-forward.conf+:
 
 [source,rsyslog]
 ----
@@ -479,13 +484,13 @@ global(
 
 *.* action(
   type="omfwd"
-  target="logagg01.ipa-1001.example.com"
+  target="loglistener01.student01.ipa.example.com"
   port="6514"
   protocol="tcp"
   StreamDriver="gtls"
   StreamDriverMode="1"
   StreamDriverAuthMode="x509/name"
-  StreamDriverPermittedPeers="logagg01.ipa-1001.example.com"
+  StreamDriverPermittedPeers="loglistener01.student01.ipa.example.com"
   action.resumeRetryCount="-1"
   queue.type="LinkedList"
   queue.filename="secure-forward"
@@ -526,14 +531,14 @@ The socket check should show a listener on TCP/6514. From the sender, verify tha
 
 [source,bash]
 ----
-timeout 3 bash -c ':</dev/tcp/logagg01.ipa-1001.example.com/6514' && echo "TCP/6514 reachable"
+timeout 3 bash -c ':</dev/tcp/loglistener01.student01.ipa.example.com/6514' && echo "TCP/6514 reachable"
 ----
 
 From an authorized admin workstation, use SSH to run +logger+ on the sender. This produces a uniquely identifiable event on the sender, which rsyslog forwards to the aggregator:
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM SSH forwarding test from logsender01"'
+ssh jsmith.adm@logsender01.student01.ipa.example.com 'logger -p user.notice -t workshop "ZT-ICAM SSH forwarding test from logsender01"'
 ----
 
 Use the SSH credential authorized for the lab, such as the student's SSH key. The account must be permitted to log in to the sender. The explicit +logger+ marker makes the forwarded event easy to locate.
@@ -548,7 +553,7 @@ journalctl -u rsyslog --since "10 minutes ago" --no-pager
 
 Record evidence: successful TLS connection, successful message receipt, expected sender name, and no rsyslog configuration or certificate errors.
 
-For the domain-wide version of this lab, continue with the link:Domain_Wide_mTLS_Log_Forwarding_Addendum.adoc[Domain-Wide mTLS Log Forwarding Addendum]. It adds another sender and changes the collector's peer policy to admit mTLS clients whose certificates identify hosts in this student's IPA DNS domain.
+For the domain-wide version of this lab, continue with the link:Domain_Wide_mTLS_Log_Forwarding_Addendum.adoc[Domain-Wide mTLS Log Forwarding Addendum]. It adds another sender and changes the collector's peer policy to admit mTLS clients whose certificates identify hosts in this student's DNS subdomain.
 
 
 == Guided troubleshooting exercise

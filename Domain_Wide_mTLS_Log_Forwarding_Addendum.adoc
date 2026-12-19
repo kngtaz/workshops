@@ -3,13 +3,13 @@
 :toc:
 :sectnums:
 
-This addendum extends the primary link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice workshop]. It adds a second RHEL 9 log sender and changes the aggregator policy so it can accept secure mTLS connections from any approved host with a valid certificate name in the student's IPA DNS domain.
+This addendum extends the primary link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice workshop]. It adds a second RHEL 9 log sender and changes the aggregator policy so it can accept secure mTLS connections from any approved host with a valid certificate name in the student's DNS subdomain.
 
 == Scenario
 
-The example below is for student ID 1001. The primary workshop's sender is +logsender01.ipa-1001.example.com+ and the aggregator is +logagg01.ipa-1001.example.com+. This addendum adds +logsender02.ipa-1001.example.com+.
+The example below is for student ID 01. The primary workshop's sender is +logsender01.student01.ipa.example.com+ and the aggregator is +loglistener01.student01.ipa.example.com+. This addendum adds +logsender02.student01.ipa.example.com+.
 
-Each student must replace +1001+ with their own ID. Their IPA domain is +ipa-<studentid>.example.com+; the example domain is +ipa-1001.example.com+. The IPA server is +rh9idm01.ipa-1001.example.com+.
+Replace +01+ with the assigned student ID in the DNS subdomain and hostnames. All students use the shared IPA deployment: primary domain +ipa.example.com+, realm +IPA.EXAMPLE.COM+, and server +idm01.ipa.example.com+. The example student's DNS subdomain is +student01.ipa.example.com+.
 
 == What the domain-wide rule means
 
@@ -17,10 +17,10 @@ The aggregator continues to require mutual TLS and certificate name validation. 
 
 [source,rsyslog]
 ----
-PermittedPeer=["*.ipa-1001.example.com"]
+PermittedPeer=["*.student01.ipa.example.com"]
 ----
 
-Rsyslog supports a DNS domain-component wildcard for permitted peer names. This pattern matches a single left-most DNS label under +ipa-1001.example.com+, such as +logsender01.ipa-1001.example.com+ or +rh9idm01.ipa-1001.example.com+. It does not match names outside that suffix or deeper nested names.
+Rsyslog supports a DNS domain-component wildcard for permitted peer names. This pattern matches a single left-most DNS label under +student01.ipa.example.com+, such as +logsender01.student01.ipa.example.com+ or +logsender02.student01.ipa.example.com+. It does not match names outside that suffix or deeper nested names.
 
 The wildcard is not, by itself, proof that a machine is enrolled in IPA. The collector must also validate the peer certificate chain against the IPA CA and require +StreamDriver.AuthMode="x509/name"+. Each host must have a locally held private key and an IPA-issued certificate whose DNS SAN is its actual FQDN. IPA certificate issuance and host enrollment controls determine which systems can obtain such credentials.
 
@@ -28,7 +28,7 @@ Check that the rsyslog version supplied by the lab's RHEL 9 release supports thi
 
 [IMPORTANT]
 ====
-Because the allowed pattern covers every hostname in this student's IPA DNS domain, any certificate trusted under the configured IPA CA with a matching DNS SAN can satisfy the name rule. Protect the IPA CA and certificate enrollment permissions. Do not use +x509/certvalid+ or anonymous TLS for this scenario: those modes do not enforce the same permitted DNS name check.
+Because the allowed pattern covers every hostname in this student's DNS subdomain, any certificate trusted under the configured IPA CA with a matching DNS SAN can satisfy the name rule. Protect the IPA CA and certificate enrollment permissions. Do not use +x509/certvalid+ or anonymous TLS for this scenario: those modes do not enforce the same permitted DNS name check.
 ====
 
 == Connect to the added sender and aggregator
@@ -37,7 +37,7 @@ Use an authorized admin workstation or bastion and the lab SSH credential. Repla
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender02.ipa-1001.example.com
+ssh jsmith.adm@logsender02.student01.ipa.example.com
 ----
 
 On the second sender, verify the host before running the certificate request and sender configuration commands:
@@ -54,7 +54,7 @@ Connect to the aggregator in a second workstation terminal:
 
 [source,bash]
 ----
-ssh jsmith.adm@logagg01.ipa-1001.example.com
+ssh jsmith.adm@loglistener01.student01.ipa.example.com
 ----
 
 Run listener-policy edits, +rsyslogd -N1+, service restarts, and receipt checks in the aggregator session. Use an authorized administrative shell with +sudo -i+ for changes under +/etc+, package installation, and service management; enter +exit+ when finished. To create each test event, run the documented SSH +logger+ command from the workstation; it executes +logger+ on the named sender and leaves your shell on the workstation.
@@ -63,7 +63,7 @@ If the SSH connection is denied, ask the instructor to check the assigned SSH/HB
 
 == Add the second log sender
 
-Assume the additional RHEL 9 host has already been provisioned, hardened to the RHEL 9 DISA STIG, enrolled in the student's IPA realm, and assigned the FQDN +logsender02.ipa-1001.example.com+.
+Assume the additional RHEL 9 host has already been provisioned, hardened to the RHEL 9 DISA STIG, enrolled in the shared IPA realm, and assigned the FQDN +logsender02.student01.ipa.example.com+.
 
 === Request its service certificate
 
@@ -71,18 +71,18 @@ As an IPA administrator, register the rsyslog service principal if it does not a
 
 [source,bash]
 ----
-ipa service-add syslog/logsender02.ipa-1001.example.com
+ipa service-add syslog/logsender02.student01.ipa.example.com
 ----
 
-On +logsender02.ipa-1001.example.com+, request its own certificate from the IPA CA. Keep the private key on this host:
+On +logsender02.student01.ipa.example.com+, request its own certificate from the IPA CA. Keep the private key on this host:
 
 [source,bash]
 ----
 install -d -m 0700 /etc/rsyslog/tls
 
 ipa-getcert request \
-  -K syslog/logsender02.ipa-1001.example.com \
-  -D logsender02.ipa-1001.example.com \
+  -K syslog/logsender02.student01.ipa.example.com \
+  -D logsender02.student01.ipa.example.com \
   -f /etc/rsyslog/tls/logsender02.crt \
   -k /etc/rsyslog/tls/logsender02.key \
   -C "systemctl restart rsyslog"
@@ -101,7 +101,7 @@ chown root:root /etc/rsyslog/tls/logsender02.key
 chmod 0600 /etc/rsyslog/tls/logsender02.key
 ----
 
-Confirm the DNS SAN is +logsender02.ipa-1001.example.com+, that the certificate chains to the IPA CA, and that its key usage permits it to act as a TLS client.
+Confirm the DNS SAN is +logsender02.student01.ipa.example.com+, that the certificate chains to the IPA CA, and that its key usage permits it to act as a TLS client.
 
 === Configure the second sender
 
@@ -124,13 +124,13 @@ global(
 
 *.* action(
   type="omfwd"
-  target="logagg01.ipa-1001.example.com"
+  target="loglistener01.student01.ipa.example.com"
   port="6514"
   protocol="tcp"
   StreamDriver="gtls"
   StreamDriverMode="1"
   StreamDriverAuthMode="x509/name"
-  StreamDriverPermittedPeers="logagg01.ipa-1001.example.com"
+  StreamDriverPermittedPeers="loglistener01.student01.ipa.example.com"
   action.resumeRetryCount="-1"
   queue.type="LinkedList"
   queue.filename="secure-forward"
@@ -139,9 +139,9 @@ global(
 
 Review existing RHEL/STIG rsyslog rules before enabling +*.*+ forwarding. Select only the event facilities and severities required by the lab or system authorization.
 
-== Permit all hosts in the student's IPA domain
+== Permit all hosts in the student's DNS subdomain
 
-On +logagg01.ipa-1001.example.com+, edit the existing +/etc/rsyslog.d/10-tls-listener.conf+. Keep its CA, server certificate, server key, TLS-only mode, and listener port. Change only the peer allowlist from the single sender to the student's DNS domain wildcard:
+On +loglistener01.student01.ipa.example.com+, edit the existing +/etc/rsyslog.d/10-tls-listener.conf+. Keep its CA, server certificate, server key, TLS-only mode, and listener port. Change only the peer allowlist from the single sender to the student's DNS subdomain wildcard:
 
 [source,rsyslog]
 ----
@@ -156,7 +156,7 @@ module(
   StreamDriver.Name="gtls"
   StreamDriver.Mode="1"
   StreamDriver.AuthMode="x509/name"
-  PermittedPeer=["*.ipa-1001.example.com"]
+  PermittedPeer=["*.student01.ipa.example.com"]
 )
 
 input(
@@ -165,7 +165,7 @@ input(
 )
 ----
 
-For each student, replace +1001+ in the permitted peer with that student's ID. Keep the listener's CA file pointed at the approved IPA CA certificate. The input accepts TLS only; do not add a plain TCP or UDP remote-log listener as a fallback.
+For each student, replace +01+ in the permitted peer with that student's ID. Keep the listener's CA file pointed at the approved IPA CA certificate. The input accepts TLS only; do not add a plain TCP or UDP remote-log listener as a fallback.
 
 On the aggregator, check the firewall service and active zone before adding a rule. The IP source must be the approved sender address or smallest lab subnet containing the authorized senders; a DNS domain is not a firewalld identity selector. Replace the example zone and address below:
 
@@ -222,8 +222,8 @@ If there are several student domains on a shared aggregator, do not use a broad 
 [source,rsyslog]
 ----
 PermittedPeer=[
-  "*.ipa-1001.example.com",
-  "*.ipa-1002.example.com"
+  "*.student01.ipa.example.com",
+  "*.student02.ipa.example.com"
 ]
 ----
 
@@ -255,7 +255,7 @@ If a sender's connection is not reaching the listener, test TCP reachability fro
 
 [source,bash]
 ----
-timeout 3 bash -c ':</dev/tcp/logagg01.ipa-1001.example.com/6514' && echo "TCP/6514 reachable"
+timeout 3 bash -c ':</dev/tcp/loglistener01.student01.ipa.example.com/6514' && echo "TCP/6514 reachable"
 ----
 
 Run the policies one at a time on the aggregator. After each policy change, validate the configuration, restart rsyslog, and confirm the service remains active and the socket is still listening before sending the marked event. Use an SSH credential authorized for each sender; the named account must be allowed to log in to that host.
@@ -264,10 +264,10 @@ The +logger+ command runs on the remote Linux host, writes a distinctive +user.n
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM listener test from logsender01"'
+ssh jsmith.adm@logsender01.student01.ipa.example.com 'logger -p user.notice -t workshop "ZT-ICAM listener test from logsender01"'
 ----
 
-After each trial, confirm receipt on +logagg01.ipa-1001.example.com+:
+After each trial, confirm receipt on +loglistener01.student01.ipa.example.com+:
 
 [source,bash]
 ----
@@ -279,7 +279,7 @@ If the site's RHEL rules route messages elsewhere, search the configured destina
 
 === Test 1: One specific peer
 
-Configure the listener to permit only +logsender01.ipa-1001.example.com+:
+Configure the listener to permit only +logsender01.student01.ipa.example.com+:
 
 [source,rsyslog]
 ----
@@ -288,7 +288,7 @@ module(
   StreamDriver.Name="gtls"
   StreamDriver.Mode="1"
   StreamDriver.AuthMode="x509/name"
-  PermittedPeer=["logsender01.ipa-1001.example.com"]
+  PermittedPeer=["logsender01.student01.ipa.example.com"]
 )
 ----
 
@@ -308,12 +308,12 @@ As a negative check, try the other sender. The SSH session should work, but the 
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender02.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-1 negative test from logsender02"'
+ssh jsmith.adm@logsender02.student01.ipa.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-1 negative test from logsender02"'
 ----
 
 Check the aggregator's rsyslog journal for a denied peer and verify that +ZT-ICAM rule-1 negative test+ is absent from its log destination.
 
-=== Test 2: Any host name in this student's IPA DNS domain
+=== Test 2: Any host name in this student's DNS subdomain
 
 Configure the listener with the domain wildcard:
 
@@ -324,7 +324,7 @@ module(
   StreamDriver.Name="gtls"
   StreamDriver.Mode="1"
   StreamDriver.AuthMode="x509/name"
-  PermittedPeer=["*.ipa-1001.example.com"]
+  PermittedPeer=["*.student01.ipa.example.com"]
 )
 ----
 
@@ -335,9 +335,9 @@ Validate and restart, then send a distinctly marked event from each sender:
 rsyslogd -N 1
 systemctl restart rsyslog
 
-ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender01"'
+ssh jsmith.adm@logsender01.student01.ipa.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender01"'
 
-ssh jsmith.adm@logsender02.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender02"'
+ssh jsmith.adm@logsender02.student01.ipa.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender02"'
 ----
 
 Confirm both markers arrive:
@@ -370,14 +370,14 @@ Validate and restart. From each sender with a valid client certificate trusted b
 rsyslogd -N 1
 systemctl restart rsyslog
 
-ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender01"'
+ssh jsmith.adm@logsender01.student01.ipa.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender01"'
 
-ssh jsmith.adm@logsender02.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender02"'
+ssh jsmith.adm@logsender02.student01.ipa.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender02"'
 
 sudo grep -F "ZT-ICAM rule-3 test" /var/log/messages
 ----
 
-This test demonstrates receipt from IPA-CA-trusted clients, but it does not demonstrate that clients are restricted to the student's DNS domain. If the instructor provides an authorized test host with a valid certificate from the same trusted CA and a DNS name outside +ipa-1001.example.com+, this policy should accept it while Test 2 should reject it. Do not create or use an out-of-domain certificate unless the instructor and PKI owner have authorized that test.
+This test demonstrates receipt from IPA-CA-trusted clients, but it does not demonstrate that clients are restricted to the student's DNS domain. If the instructor provides an authorized test host with a valid certificate from the same trusted CA and a DNS name outside +student01.ipa.example.com+, this policy should accept it while Test 2 should reject it. Do not create or use an out-of-domain certificate unless the instructor and PKI owner have authorized that test.
 
 [IMPORTANT]
 ====
@@ -388,7 +388,7 @@ This test demonstrates receipt from IPA-CA-trusted clients, but it does not demo
 
 With Test 2 restored, use only authorized lab systems and controlled certificates:
 
-. A certificate issued by the IPA CA with a DNS SAN outside +ipa-1001.example.com+ must fail the permitted-name check.
+. A certificate issued by the IPA CA with a DNS SAN outside +student01.ipa.example.com+ must fail the permitted-name check.
 . A certificate issued by an untrusted CA must fail certificate-chain validation.
 . A connection without a valid client certificate must not send logs.
 . A host without network reachability to TCP/6514 must not connect, even if it has a valid certificate.

@@ -6,7 +6,12 @@ Additional workshops will be created over time. Additional code will be added to
 
 == Workshops
 
-The workshops use one shared IPA deployment (`idm01.ipa.example.com`, primary DNS domain `ipa.example.com`, Kerberos realm `IPA.EXAMPLE.COM`). Each student is assigned a DNS subdomain such as `student01.ipa.example.com`; replace the student ID in hostnames with the assigned value.
+Most current workshops use one shared IPA deployment (+idm01.ipa.example.com+, primary DNS domain +ipa.example.com+, Kerberos realm +IPA.EXAMPLE.COM+). Each student is assigned a DNS subdomain such as +student01.ipa.example.com+; replace the student ID in hostnames with the assigned value. The DNS-over-TLS workshop below is an exception and requires a dedicated IPA server and unique student realm for each student.
+
+[WARNING]
+====
+*The DNS-over-TLS workshop is IN DEVELOPMENT and NOT READY FOR STUDENTS.* It requires a dedicated IPA server and student-specific realm for each participant. Do not use the shared IPA deployment described for the other workshops.
+====
 
 * link:Zero_Trust_ICAM_Rsyslog_Linux_Admin_Workshop.adoc[Zero Trust ICAM in Practice: Secure RHEL 9 rsyslog log forwarding] (Last updated: 2026-12-18)
 +
@@ -15,6 +20,10 @@ Configure secure RHEL 9 log forwarding with rsyslog and IPA-issued certificates.
 * link:Zero_Trust_ICAM_PostgreSQL_RHEL9_Workshop.adoc[Zero Trust ICAM for PostgreSQL on RHEL 9] (Last updated: 2026-12-18)
 +
 Apply Zero Trust ICAM to an external PostgreSQL service. Configure TLS and client-certificate checks, authenticate database users, and use PostgreSQL roles and grants to enforce least privilege.
+
+* *IN DEVELOPMENT — NOT READY FOR STUDENTS:* link:Zero_Trust_ICAM_DNS_over_TLS_IdM_Workshop.adoc[Zero Trust ICAM in Practice: DNS over TLS with IdM] (Draft: 0.1)
++
+Draft hands-on lab for DoT between dedicated student IdM/FreeIPA DNS servers and RHEL clients. Each student needs their own IPA server and unique realm. IdM DoT is Technology Preview in RHEL 9 and RHEL 10; this workshop is not ready for student use.
 
 * link:Domain_Wide_mTLS_Log_Forwarding_Addendum.adoc[Addendum: Domain-Wide mTLS Log Forwarding] (Last updated: 2026-12-18)
 +

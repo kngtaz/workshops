@@ -391,8 +391,7 @@ From an authorized admin workstation, use SSH to run +logger+ on the sender. Thi
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender01.ipa-1001.example.com \\
-  'logger -p user.notice -t workshop "ZT-ICAM SSH forwarding test from logsender01"'
+ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM SSH forwarding test from logsender01"'
 ----
 
 Use the SSH credential authorized for the lab, such as the student's SSH key. The account must be permitted to log in to the sender. The explicit +logger+ marker makes the forwarded event easy to locate.

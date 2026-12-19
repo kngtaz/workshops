@@ -155,8 +155,7 @@ The +logger+ command runs on the remote Linux host, writes a distinctive +user.n
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender01.ipa-1001.example.com \\
-  'logger -p user.notice -t workshop "ZT-ICAM listener test from logsender01"'
+ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM listener test from logsender01"'
 ----
 
 After each trial, confirm receipt on +logagg01.ipa-1001.example.com+:
@@ -198,8 +197,7 @@ As a negative check, try the other sender. The SSH session should work, but the 
 
 [source,bash]
 ----
-ssh jsmith.adm@logsender02.ipa-1001.example.com \\
-  'logger -p user.notice -t workshop "ZT-ICAM rule-1 negative test from logsender02"'
+ssh jsmith.adm@logsender02.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-1 negative test from logsender02"'
 ----
 
 Check the aggregator's rsyslog journal for a denied peer and verify that +ZT-ICAM rule-1 negative test+ is absent from its log destination.
@@ -226,11 +224,9 @@ Validate and restart, then send a distinctly marked event from each sender:
 rsyslogd -N 1
 systemctl restart rsyslog
 
-ssh jsmith.adm@logsender01.ipa-1001.example.com \\
-  'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender01"'
+ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender01"'
 
-ssh jsmith.adm@logsender02.ipa-1001.example.com \\
-  'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender02"'
+ssh jsmith.adm@logsender02.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-2 test from logsender02"'
 ----
 
 Confirm both markers arrive:
@@ -263,11 +259,9 @@ Validate and restart. From each sender with a valid client certificate trusted b
 rsyslogd -N 1
 systemctl restart rsyslog
 
-ssh jsmith.adm@logsender01.ipa-1001.example.com \\
-  'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender01"'
+ssh jsmith.adm@logsender01.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender01"'
 
-ssh jsmith.adm@logsender02.ipa-1001.example.com \\
-  'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender02"'
+ssh jsmith.adm@logsender02.ipa-1001.example.com 'logger -p user.notice -t workshop "ZT-ICAM rule-3 test from logsender02"'
 
 sudo grep -F "ZT-ICAM rule-3 test" /var/log/messages
 ----
